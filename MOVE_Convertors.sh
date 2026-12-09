@@ -32,8 +32,8 @@ moveFunction() {
   python3 "$CURRENT/updateGlobalPaths.py" --parameter "$1" --childKey install_script --parentKey AOTI4onnx
 
   mv "$CURRENT/$NCONV_A/downloadNCONV_A.sh" "$SCRIPTS_PATH/downloadNCONV_A.sh"
-  mv "$CURRENT/$NCONV_A/downloadNCONV_B.sh" "$SCRIPTS_PATH/downloadNCONV_B.sh"
-  mv "$CURRENT/$NCONV_A/downloadNCONV_C.sh" "$SCRIPTS_PATH/downloadNCONV_C.sh"
+  mv "$CURRENT/$NCONV_B/downloadNCONV_B.sh" "$SCRIPTS_PATH/downloadNCONV_B.sh"
+  mv "$CURRENT/$NCONV_C/downloadNCONV_C.sh" "$SCRIPTS_PATH/downloadNCONV_C.sh"
 
 }
 

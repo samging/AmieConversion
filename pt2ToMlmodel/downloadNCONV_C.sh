@@ -1,4 +1,5 @@
-#!/bin/bash
+#!/usr/bin/env bash
+
 set -e
 uv venv --python 3.12 .venv
 source venv/bin/activate
