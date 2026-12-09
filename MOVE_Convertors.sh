@@ -31,21 +31,26 @@ updateConfigFile() {
 }
 
 
-moveMoreFiles() {
-	# this is for `moveFunction`, helper keeping more parameters easily managed
-	#4:+ arguments are generally things to move additionaly
-	local allParams=("$@")
 
-	local makeDirectory="${allParams[0]:-}"
-	local unModifPath="${allParams[1]:-}"
-	local toModifPath="${allParams[2]:-}"
-	local otherPaths=("${allParams[@]:3}")
-	
-	mkdir -p "$makeDirectory" && mv "$unModifPath" "$toModifPath"
-	
-	for param in "${otherPaths[@]}"; do 
-		mv "$toModifPath" "$param"
-	done
+moveMoreFiles() {
+        # Helper for `moveFunction`
+        # $1: directory to create for extra files
+        # $2: primary script source path
+        # $3: primary script destination path
+        # $4+: additional files/directories to move into $1
+        local allParams=("$@")
+
+        local makeDirectory="${allParams[0]:-}"
+        local unModifPath="${allParams[1]:-}"
+        local toModifPath="${allParams[2]:-}"
+        local otherPaths=("${allParams[@]:3}")
+
+        mkdir -p "$makeDirectory"
+        mv "$unModifPath" "$toModifPath"
+
+        for param in "${otherPaths[@]}"; do
+                mv "$param" "$makeDirectory/"
+        done
 }
 
 moveFunction() {
