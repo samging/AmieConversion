@@ -4,3 +4,6 @@
 [submodule "pt2Topte"]
 	path = pt2Topte
 	url = https://github.com/samging/pt2Topte.git
+[submodule "pt2ToMlmodel"]
+	path = pt2ToMlmodel
+	url = https://github.com/samging/pt2ToMlmodel.git

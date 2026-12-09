@@ -1,2 +1,0 @@
-script<something.sh>
-installer<node>==20.0
