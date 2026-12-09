@@ -68,7 +68,7 @@ moveFunction() {
 moveFunction
 
 useInstaller() {
-  /Users/samuel/GitHubRepository/AmieCli/amie/Installer/parseRequireFiles.sh $1
+  /Users/samuel/GitHubRepository/AmieCli/amie/Installer/parseRequireFiles2.sh $1
 }
 
 useInstaller $CURRENT/$NCONV_A/installer.txt
