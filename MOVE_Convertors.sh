@@ -41,7 +41,7 @@ moveMoreFiles() {
 	local toModifPath="${allParams[2]:-}"
 	local otherPaths=("${allParams[@]:3}")
 	
-	mkdir -p "$makedirectory" && mv "$unModifPath" "$toModifPath"
+	mkdir -p "$makeDirectory" && mv "$unModifPath" "$toModifPath"
 	
 	for param in "${otherPaths[@]}"; do 
 		mv "$toModifPath" "$param"
