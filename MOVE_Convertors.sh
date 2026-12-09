@@ -43,7 +43,7 @@ moveMoreFiles() {
 	
 	mkdir -p "$makedirectory" && mv "$unModifPath" "$toModifPath"
 	
-	for param in (${otherPaths[@]}); do 
+	for param in "${otherPaths[@]}"; do 
 		mv "$toModifPath" "$param"
 	done
 }
