@@ -17,6 +17,7 @@ SCRIPTS_PATH="${XDG_CONFIG_HOME:-$HOME}/.local/share/amie/scripts"
 
 updateConfigFile() {
   echo "Moving NCOVN_A"
+  echo "Reaching script from: $CURRENT/$NCONV_A"
   mkdir -p $INSTALL_PATH/$NCONV_A && mv $CURRENT/$NCONV_A/ $INSTALL_PATH/$NCONV_A
   writePathAndEnv $CURRENT/$NCONV_A $INSTALL_PATH/$NCONV_A
 
