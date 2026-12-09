@@ -54,14 +54,13 @@ moveFunction() {
   mkdir -p $SCRIPTS_PATH/$NCONV_A && mv "$CURRENT/$NCONV_A/downloadNCONV_A.sh" "$SCRIPTS_PATH/downloadNCONV_A.sh"
   
   #script B
-  moveMoreFiles $SCRIPTS_PATH/$NCONV_A \
-	  $CURRENT/$NCONV_A/downloadNCONV_A.sh \
-	  $SCRIPTS_PATH/downloadNCONV_A.sh \
+  moveMoreFiles $SCRIPTS_PATH/$NCONV_B \
+	  $CURRENT/$NCONV_B/downloadNCONV_A.sh \
+	  $SCRIPTS_PATH/downloadNCONV_B.sh \
 	  $CURRENT/requirements.txt
 
 
   
-  mkdir -p $SCRIPTS_PATH/$NCONV_B && mv "$CURRENT/$NCONV_B/downloadNCONV_B.sh" "$SCRIPTS_PATH/downloadNCONV_B.sh"
   mkdir -p $SCRIPTS_PATH/$NCONV_C && mv "$CURRENT/$NCONV_C/downloadNCONV_C.sh" "$SCRIPTS_PATH/downloadNCONV_C.sh"
 
 }
