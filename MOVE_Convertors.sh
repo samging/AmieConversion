@@ -55,7 +55,7 @@ moveFunction() {
   
   #script B
   moveMoreFiles $SCRIPTS_PATH/$NCONV_B \
-	  $CURRENT/$NCONV_B/downloadNCONV_A.sh \
+	  $CURRENT/$NCONV_B/downloadNCONV_B.sh \
 	  $SCRIPTS_PATH/downloadNCONV_B.sh \
 	  $CURRENT/requirements.txt
 
