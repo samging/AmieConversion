@@ -30,15 +30,39 @@ updateConfigFile() {
   writePathAndEnv $CURRENT/$NCONV_C $INSTALL_PATH/$NCONV_C
 }
 
-# TODO script that would setup the virtual envs, because they must be called (this is part of what's coming in hour)
 
+moveMoreFiles() {
+	# this is for `moveFunction`, helper keeping more parameters easily managed
+	#4:+ arguments are generally things to move additionaly
+	local allParams=("$@")
+
+	local makeDirectory="${allParams[0]:-}"
+	local unModifPath="${allParams[1]:-}"
+	local toModifPath="${allParams[2]:-}"
+	local otherPaths=("${allParams[@]:3}")
+	
+	mkdir -p "$makedirectory" && mv "$unModifPath" "$toModifPath"
+	
+	for param in (${otherPaths[@]}); do 
+		mv "$toModifPath" "$param"
+	done
+}
 
 moveFunction() {
   #python3 "$CURRENT/updateGlobalPaths.py" --parameter "$1" --childKey install_script --parentKey AOTI4onnx
 
-  mkdir -p $INSTALL_PATH/$NCONV_A && mv "$CURRENT/$NCONV_A/downloadNCONV_A.sh" "$SCRIPTS_PATH/downloadNCONV_A.sh"
-  mkdir -p $INSTALL_PATH/$NCONV_B && mv "$CURRENT/$NCONV_B/downloadNCONV_B.sh" "$SCRIPTS_PATH/downloadNCONV_B.sh"
-  mkdir -p $INSTALL_PATH/$NCONV_C && mv "$CURRENT/$NCONV_C/downloadNCONV_C.sh" "$SCRIPTS_PATH/downloadNCONV_C.sh"
+  mkdir -p $SCRIPTS_PATH/$NCONV_A && mv "$CURRENT/$NCONV_A/downloadNCONV_A.sh" "$SCRIPTS_PATH/downloadNCONV_A.sh"
+  
+  #script B
+  moveMoreFiles $SCRIPTS_PATH/$NCONV_A \
+	  $CURRENT/$NCONV_A/downloadNCONV_A.sh \
+	  $SCRIPTS_PATH/downloadNCONV_A.sh \
+	  $CURRENT/requirements.txt
+
+
+  
+  mkdir -p $SCRIPTS_PATH/$NCONV_B && mv "$CURRENT/$NCONV_B/downloadNCONV_B.sh" "$SCRIPTS_PATH/downloadNCONV_B.sh"
+  mkdir -p $SCRIPTS_PATH/$NCONV_C && mv "$CURRENT/$NCONV_C/downloadNCONV_C.sh" "$SCRIPTS_PATH/downloadNCONV_C.sh"
 
 }
 
