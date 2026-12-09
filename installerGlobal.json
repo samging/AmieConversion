@@ -1,0 +1,20 @@
+{
+    "AOTI4onnx": {
+        "path": "urmom69",
+        "virtual_env": null,
+        "install_script" : null,
+      "url": "https://github.com/samging/AOTI4onnx/tree/main"
+    },
+    "pt2Topte": {
+        "path": null,
+        "virtual_env": null,
+      "install_script" : null,
+      "url": "https://github.com/samging/pt2Topte/tree/main"
+    },
+    "pt2ToMlmodel": {
+        "path": null,
+        "virtual_env": null,
+        "install_script" : null,
+        "url": "https://github.com/samging/AmieConversion/tree/CoreML/pt2ToMlmodel"
+    }
+}

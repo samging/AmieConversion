@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+CURRENT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+writePathAndEnv() {
+  python3 "$CURRENT/updateGlobalPaths.py" --parameter "$1" --childKey path --parentKey AOTI4onnx
+  python3 "$CURRENT/updateGlobalPaths.py" --parameter  "$2" --childKey virtual_env --parentKey AOTI4onnx
+}
+
+NCONV_A="AOTI4onnx"
+NCONV_B="pt2Topte"
+NCONV_C="pt2ToMlmodel"
+INSTALL_PATH="$XDGhome:-$HOME/.local/share/amie/addOn"
+SCRIPTS_PATH="$XDGhome:-$HOME/.local/share/amie/scripts"
+
+updateConfigFile() {
+  mv $CURRENT/$NCONV_A/ $INSTALL_PATH/$NCONV_A
+  writePathAndEnv $CURRENT/$NCONV_A $INSTALL_PATH/$NCONV_A
+
+  mv $CURRENT/$NCONV_B/ $INSTALL_PATH/$NCONV_B
+  writePathAndEnv $CURRENT/$NCONV_B $INSTALL_PATH/$NCONV_B
+
+  mv $CURRENT/$NCONV_C/ $INSTALL_PATH/$NCONV_C
+  writePathAndEnv $CURRENT/$NCONV_C $INSTALL_PATH/$NCONV_C
+}
+
+# TODO script that would setup the virtual envs, because they must be called (this is part of what's coming in hour)
+
+moveFunction() {
+  python3 "$CURRENT/updateGlobalPaths.py" --parameter "$1" --childKey install_script --parentKey AOTI4onnx
+
+  mv "$CURRENT/$NCONV_A/downloadNCONV_A.sh" "$SCRIPTS_PATH/downloadNCONV_A.sh"
+  mv "$CURRENT/$NCONV_A/downloadNCONV_B.sh" "$SCRIPTS_PATH/downloadNCONV_B.sh"
+  mv "$CURRENT/$NCONV_A/downloadNCONV_C.sh" "$SCRIPTS_PATH/downloadNCONV_C.sh"
+
+}
+
+moveFunction
+
+useInstaller() {
+  $CURRENT/Installer/parseRequireFiles.sh $1
+}
+
+useInstaller $CURRENT/$NCONV_A/installer.txt
+useInstaller $CURRENT/$NCONV_B/installer.txt
+useInstaller $CURRENT/$NCONV_C/installer.txt
