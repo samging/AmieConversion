@@ -5,13 +5,14 @@ set -euo pipefail
 #read requriement file and install with installer by default with <whatever> when asked to.
 
 # should get directory for that repo like parseReqruire <repo>
-BASE="$(cd $(dirname $"{BASH_SOURCE[0]}") && pwd)"
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 source "$BASE/setupModules.sh"
 source "$BASE/config.sh"
 
 parseSetupScript(){
-  IFS=$'\n' read -r -d '' -a dependencies < "$PWD/require.txt" || true
+  input=$1
+  IFS=$'\n' read -r -d '' -a dependencies < "$PWD/$input" || true
   regex='^(\([a-zA-Z_-]+\)|installer|hardLinked|script)?[[:space:]]*<?([a-zA-Z0-9._-]+)>?(===?)?([0-9a-zA-Z._-]+)?$'
 
   for dep in "${dependencies[@]}"; do
@@ -23,7 +24,8 @@ parseSetupScript(){
         package="${BASH_REMATCH[2]}"
         package="${package#<}"
         package="${package%>}"
-        operator="${BASH_REMATCH[3]}"
+
+        #operator="${BASH_REMATCH[3]}"
 
         version="${BASH_REMATCH[4]}"
         echo "$package <<<< "
@@ -41,4 +43,5 @@ parseSetupScript(){
   done
 }
 
-parseSetupScript
+parseSetupScript $1
+
