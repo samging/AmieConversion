@@ -1,9 +1,12 @@
 [submodule "AOTI4onnx"]
 	path = AOTI4onnx
 	url = https://github.com/samging/AOTI4onnx.git
+	branch = main
 [submodule "pt2Topte"]
 	path = pt2Topte
 	url = https://github.com/samging/pt2Topte.git
+	branch = main
 [submodule "pt2ToMlmodel"]
 	path = pt2ToMlmodel
 	url = https://github.com/samging/pt2ToMlmodel.git
+	branch = main
