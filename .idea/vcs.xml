@@ -2,5 +2,9 @@
 <project version="4">
   <component name="VcsDirectoryMappings">
     <mapping directory="" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/AOTI4onnx" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/pt2ToMlmodel" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/pt2Topte" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch" vcs="Git" />
   </component>
 </project>
