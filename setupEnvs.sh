@@ -6,6 +6,8 @@
 #   pt2Topte/.venv      ExportedProgram -> ExecuTorch .pte + .ptd  pt2Topte/requirements.txt
 #   pt2ToMlmodel/venv   ExportedProgram -> CoreML .mlpackage       the packages of pt2ToMlmodel/downloadNCONV_C.sh
 #
+# Each environment also gets pytest and pytest-cov, for ./testConverters.sh.
+#
 # pt2ToMlmodel keeps its venv/ name, which seqPipeline.sh uses. Its requirements.txt is not used: it pins
 # tensorflow==1.14.0, which has no wheel for Python 3.12.
 #
@@ -13,7 +15,7 @@
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-python_version="${AMIE_PYTHON_VERSION:-3.12}"
+python_version="${MODELRT_PYTHON_VERSION:-3.12}"
 torch_version="2.11.0"
 
 command -v uv >/dev/null || { echo "uv is required: https://docs.astral.sh/uv/" >&2; exit 1; }
@@ -24,6 +26,7 @@ make_env() {
     echo "== $dir ($env)" >&2
     uv venv --allow-existing --python "$python_version" "$root/$dir/$env" >&2
     uv pip install --python "$root/$dir/$env/bin/python" "$@" >&2
+    uv pip install --python "$root/$dir/$env/bin/python" pytest pytest-cov >&2
 }
 
 targets=("$@")

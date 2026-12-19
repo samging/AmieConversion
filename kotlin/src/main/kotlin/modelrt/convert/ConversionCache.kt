@@ -1,4 +1,4 @@
-package amie.convert
+package modelrt.convert
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.DirectoryNotEmptyException
@@ -21,13 +21,13 @@ import kotlin.io.path.name
  * others, never see a half-written entry. Hashing a large model is slow, so content hashes are also kept in
  * `index.tsv`, keyed by real path, size and modification time.
  */
-class ConversionCache(val directory: Path) {
+public class ConversionCache(public val directory: Path) {
     private val locks = ConcurrentHashMap<String, Any>()
     private val indexLock = Any()
     private val index: Path = directory.resolve("index.tsv")
 
     /** The entry for [key], built by [build] into an empty directory on a miss. Returns it and whether it was a hit. */
-    fun entry(key: String, build: (Path) -> Unit): Pair<Path, Boolean> {
+    public fun entry(key: String, build: (Path) -> Unit): Pair<Path, Boolean> {
         val target = directory.resolve(key)
         if (Files.isDirectory(target)) return target to true
         synchronized(locks.computeIfAbsent(key) { Any() }) {
@@ -51,7 +51,7 @@ class ConversionCache(val directory: Path) {
     }
 
     /** SHA-256 of [file], plus its `<name>.data` companion (ONNX external data) when there is one. */
-    fun contentHash(file: Path): String {
+    public fun contentHash(file: Path): String {
         val companion = file.resolveSibling("${file.name}.data").takeIf { it.isRegularFile() }
         val fingerprint = buildList {
             add(file.toRealPath().toString())
@@ -77,7 +77,7 @@ class ConversionCache(val directory: Path) {
     }
 
     /** SHA-256 of a converter's Python sources and requirements.txt, skipping its venv and tests. */
-    fun sourcesHash(converter: Path): String {
+    public fun sourcesHash(converter: Path): String {
         val digest = MessageDigest.getInstance("SHA-256")
         Files.walk(converter, 4).use { paths ->
             paths.filter { it.isRegularFile() && (it.name.endsWith(".py") || it.name == "requirements.txt") }
@@ -99,14 +99,14 @@ class ConversionCache(val directory: Path) {
         return Files.readAllLines(index).lastOrNull { it.substringBeforeLast('\t') == fingerprint }?.substringAfterLast('\t')
     }
 
-    companion object {
+    public companion object {
         private val SKIPPED_DIRS = setOf(".venv", "venv", "env", "tests", "__pycache__", ".git")
 
-        fun default(): ConversionCache = ConversionCache(
-            System.getenv("AMIE_CACHE_DIR")?.let(Path::of) ?: Path.of(System.getProperty("user.home"), ".cache", "amie"),
+        public fun default(): ConversionCache = ConversionCache(
+            System.getenv("MODELRT_CACHE_DIR")?.let(Path::of) ?: Path.of(System.getProperty("user.home"), ".cache", "modelrt"),
         )
 
-        fun key(vararg parts: String): String {
+        public fun key(vararg parts: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
             parts.forEach { digest.update(it.toByteArray(StandardCharsets.UTF_8)); digest.update(0) }
             return hex(digest.digest())

@@ -1,4 +1,4 @@
-package amie.convert
+package modelrt.convert
 
 import java.io.IOException
 import java.nio.file.Files
@@ -6,10 +6,10 @@ import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 
-class ConversionException(message: String) : RuntimeException(message)
+public class ConversionException(message: String) : RuntimeException(message)
 
 /** What a finished Python process printed. */
-class PythonResult(val stdout: String, val stderr: String)
+public class PythonResult(public val stdout: String, public val stderr: String)
 
 /**
  * A converter's own Python environment (a uv venv made by setupEnvs.sh), and a way to run its scripts isolated
@@ -20,10 +20,10 @@ class PythonResult(val stdout: String, val stderr: String)
  *  - the venv's bin/ is put first on PATH (as `activate` does), since tools such as executorch's flatc live there;
  *  - the script runs from the converter's directory, so its own modules import as they do on the command line.
  */
-class PythonEnv(val name: String, val directory: Path, val venv: Path) {
-    val python: Path = venv.resolve("bin/python")
+public class PythonEnv(public val name: String, public val directory: Path, public val venv: Path) {
+    public val python: Path = venv.resolve("bin/python")
 
-    fun check(): PythonEnv {
+    public fun check(): PythonEnv {
         if (!Files.isExecutable(python)) {
             throw ConversionException("no Python environment for $name at $venv; run setupEnvs.sh $name")
         }
@@ -31,10 +31,10 @@ class PythonEnv(val name: String, val directory: Path, val venv: Path) {
     }
 
     /** Runs `python -E -s <args>` in [directory]. Fails with the end of stderr when the exit code is not 0. */
-    fun run(args: List<String>, timeout: Duration = Duration.ofMinutes(60)): PythonResult {
+    public fun run(args: List<String>, timeout: Duration = Duration.ofMinutes(60)): PythonResult {
         check()
-        val out = Files.createTempFile("amie-$name-", ".out")
-        val err = Files.createTempFile("amie-$name-", ".err")
+        val out = Files.createTempFile("modelrt-$name-", ".out")
+        val err = Files.createTempFile("modelrt-$name-", ".err")
         try {
             val builder = ProcessBuilder(listOf(python.toString(), "-E", "-s") + args)
                 .directory(directory.toFile())

@@ -1,11 +1,14 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+// A library, not an application: other JVM projects depend on it and call ModelPipeline, ExecuTorchRuntime,
+// Converters and ConversionCache. `./gradlew publishToMavenLocal` installs it as modelrt:modelrt:<version>.
 plugins {
     kotlin("jvm") version "2.3.0"
-    application
+    `java-library`
+    `maven-publish`
 }
 
-group = "amie"
+group = "modelrt"
 version = "0.1.0"
 
 repositories { mavenCentral() }
@@ -18,22 +21,22 @@ dependencies {
 java {
     sourceCompatibility = JavaVersion.VERSION_22
     targetCompatibility = JavaVersion.VERSION_22
+    withSourcesJar()
 }
-kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_22) } }
+kotlin {
+    compilerOptions { jvmTarget.set(JvmTarget.JVM_22) }
+    // Every public declaration states its visibility, so the published API is only what is meant to be.
+    explicitApi()
+}
 
 // The runtime library calls native code; allow it without the JVM's warning.
 val nativeAccess = listOf("--enable-native-access=ALL-UNNAMED")
 
-application {
-    mainClass.set("amie.cli.MainKt")
-    applicationDefaultJvmArgs = nativeAccess
-}
-
-// Bundle runtime/dist/<os>-<arch>/libamie_runtime.* (runtime/build.sh) as native/<os>-<arch>/ in the jar,
+// Bundle runtime/dist/<os>-<arch>/libpte_runtime.* (runtime/build.sh) as native/<os>-<arch>/ in the jar,
 // where ExecuTorchRuntime.default() finds it.
 tasks.processResources {
     from(rootDir.resolve("../runtime/dist")) {
-        include("*/libamie_runtime.*")
+        include("*/libpte_runtime.*")
         into("native")
     }
 }
@@ -42,14 +45,19 @@ tasks.jar {
     manifest { attributes("Enable-Native-Access" to "ALL-UNNAMED") }
 }
 
+publishing {
+    publications {
+        create<MavenPublication>("library") {
+            artifactId = "modelrt"
+            from(components["java"])
+        }
+    }
+}
+
 tasks.test {
     useJUnitPlatform()
     jvmArgs(nativeAccess)
     // Conversions start Python; give them time.
-    systemProperty("amie.root", rootDir.resolve("..").canonicalPath)
+    systemProperty("modelrt.root", rootDir.resolve("..").canonicalPath)
     testLogging { events("passed", "skipped", "failed"); showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
-}
-
-tasks.named<JavaExec>("run") {
-    workingDir = rootDir.resolve("..")
 }

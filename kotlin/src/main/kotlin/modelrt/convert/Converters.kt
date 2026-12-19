@@ -1,16 +1,16 @@
-package amie.convert
+package modelrt.convert
 
 import java.nio.file.Files
 import java.nio.file.Path
 
 /** Element type the ONNX model is converted in. */
-enum class ExportDType(val cliName: String) { FLOAT32("float32"), FLOAT16("float16"), BFLOAT16("bfloat16") }
+public enum class ExportDType(public val cliName: String) { FLOAT32("float32"), FLOAT16("float16"), BFLOAT16("bfloat16") }
 
 /** How pt2Topte lowers a program: XNNPACK delegate (fast CPU), or ExecuTorch's portable kernels only. */
-enum class PteBackend(val cliName: String) { XNNPACK("xnnpack"), PORTABLE("portable") }
+public enum class PteBackend(public val cliName: String) { XNNPACK("xnnpack"), PORTABLE("portable") }
 
 /** An ExecuTorch program and the .ptd files with its weights (empty when they are embedded in the .pte). */
-data class PteFiles(val pte: Path, val ptd: List<Path>)
+public data class PteFiles(val pte: Path, val ptd: List<Path>)
 
 /**
  * The three Python converters, each run in its own environment:
@@ -21,10 +21,10 @@ data class PteFiles(val pte: Path, val ptd: List<Path>)
  * ```
  * The ExportedProgram (torch.export.save) is the format every converter shares.
  */
-class Converters(val layout: AmieLayout = AmieLayout.discover()) {
+public class Converters(public val layout: ConverterLayout = ConverterLayout.discover()) {
 
     /** ONNX -> ExportedProgram, with AOTI4onnx. [inputShape] pins a static input shape (default: from the model). */
-    fun onnxToProgram(
+    public fun onnxToProgram(
         onnx: Path,
         output: Path,
         inputShape: LongArray? = null,
@@ -49,7 +49,7 @@ class Converters(val layout: AmieLayout = AmieLayout.discover()) {
      * [output] as `<name>.ptd`. [verify] also runs the result in ExecuTorch's Python runtime and compares it
      * with the ExportedProgram.
      */
-    fun programToPte(
+    public fun programToPte(
         program: Path,
         output: Path,
         backend: PteBackend = PteBackend.XNNPACK,
@@ -73,7 +73,7 @@ class Converters(val layout: AmieLayout = AmieLayout.discover()) {
     }
 
     /** ExportedProgram -> CoreML .mlpackage, with pt2ToMlmodel (macOS). */
-    fun programToCoreML(program: Path, output: Path): Path {
+    public fun programToCoreML(program: Path, output: Path): Path {
         requireFile(program, "ExportedProgram")
         prepare(output)
         layout.coremlEnv.run(listOf("main.py", "--input", program.abs(), "--output", output.abs()))

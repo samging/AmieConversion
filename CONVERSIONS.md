@@ -23,7 +23,7 @@ CoreML `.mlpackage`.
 | ExportedProgram `.pt2` | `.pte` + `.ptd` | `./convert.sh program.pt2 model.pte` | pt2Topte |
 | ExportedProgram `.pt2` | `.mlpackage` | `./convert.sh program.pt2 model.mlpackage` | pt2ToMlmodel |
 | PyTorch model | ExportedProgram `.pt2` | `torch.export.save(torch.export.export(model, example_inputs), "program.pt2")` | your own code |
-| `.pte` (+ `.ptd`) | outputs | `runtime/dist/<os>-<arch>/amie_run model.pte model.ptd`, or Kotlin | C++ runtime |
+| `.pte` (+ `.ptd`) | outputs | `runtime/dist/<os>-<arch>/pte_run model.pte model.ptd`, or Kotlin | C++ runtime |
 
 Converting **out of** a `.pte`, `.mlpackage` or AOTInductor `.pt2` is not possible. Those are compiled
 formats with no graph left to convert. Keep the `.onnx` or the ExportedProgram as your source.
@@ -47,7 +47,7 @@ the output is a `.pte` or `.mlpackage`, the intermediate ExportedProgram is kept
 
 ```sh
 ./setupEnvs.sh        # AOTI4onnx/.venv, pt2Topte/.venv, pt2ToMlmodel/venv (uv, Python 3.12, torch 2.11.0)
-runtime/build.sh      # only for running .pte files: builds runtime/dist/<os>-<arch>/libamie_runtime + amie_run
+runtime/build.sh      # only for running .pte files: builds runtime/dist/<os>-<arch>/libpte_runtime + pte_run
 ```
 
 ## Each step by hand
@@ -104,30 +104,29 @@ Use torch 2.11 (any of the converter environments has it), so pt2Topte and pt2To
 
 | How | Command |
 |---|---|
-| C++ smoke test | `runtime/dist/macos-aarch64/amie_run model.pte model.ptd` (feeds 0.5 to every float32 input) |
-| Kotlin | `amie.loadPte(Path.of("model.pte"), listOf(Path.of("model.ptd")))`, see the README |
-| Kotlin CLI | `cd kotlin && ./gradlew run --args="run model.pte model.ptd"` |
+| C++ smoke test | `runtime/dist/macos-aarch64/pte_run model.pte model.ptd` (feeds 0.5 to every float32 input) |
+| Kotlin | `pipeline.loadPte(Path.of("model.pte"), listOf(Path.of("model.ptd")))`, see the README |
 | Python | `(source pt2Topte/.venv/bin/activate && python pt2Topte/runtime.py model.pte model.ptd)` |
 
 If no `.ptd` is given, the runtime loads `<name>.ptd` from next to the `.pte` when that file exists.
 
 ## The same conversions from Kotlin
 
-`Amie` runs the same converters in the same environments. It also caches every result by content in
-`~/.cache/amie` (`AMIE_CACHE_DIR`), so a second call starts no Python.
+`ModelPipeline` (package `modelrt`) runs the same converters in the same environments. It also caches every
+result by content in `~/.cache/modelrt` (`MODELRT_CACHE_DIR`), so a second call starts no Python.
 
-| From → to | Kotlin | Kotlin CLI (`cd kotlin && ./gradlew run --args="..."`) |
-|---|---|---|
-| `.onnx` → ExportedProgram | `amie.programFromOnnx(onnx, inputShape)` | |
-| `.onnx` → `.pte` + `.ptd` | `amie.pteFromOnnx(onnx, inputShape, backend)` | `pte model.onnx --shape 1,3,224,224 [--portable]` |
-| `.onnx` → loaded model | `amie.loadOnnx(onnx, inputShape, backend)` | `onnx model.onnx --shape 1,3,224,224` |
-| ExportedProgram → `.pte` + `.ptd` | `amie.pteFromProgram(program, backend, externalWeights)` | `pte program.pt2` |
-| ExportedProgram → loaded model | `amie.loadProgram(program, backend)` | `program program.pt2` |
-| `.onnx` → `.mlpackage` | `amie.coreMLFromOnnx(onnx, output, inputShape)` | `coreml model.onnx out.mlpackage --shape ...` |
-| ExportedProgram → `.mlpackage` | `amie.coreMLFromProgram(program, output)` | `coreml program.pt2 out.mlpackage` |
+| From → to | Kotlin (`val pipeline = ModelPipeline()`) |
+|---|---|
+| `.onnx` → ExportedProgram | `pipeline.programFromOnnx(onnx, inputShape)` |
+| `.onnx` → `.pte` + `.ptd` | `pipeline.pteFromOnnx(onnx, inputShape, backend)` |
+| `.onnx` → loaded model | `pipeline.loadOnnx(onnx, inputShape, backend)` |
+| ExportedProgram → `.pte` + `.ptd` | `pipeline.pteFromProgram(program, backend, externalWeights)` |
+| ExportedProgram → loaded model | `pipeline.loadProgram(program, backend)` |
+| `.onnx` → `.mlpackage` | `pipeline.coreMLFromOnnx(onnx, output, inputShape)` |
+| ExportedProgram → `.mlpackage` | `pipeline.coreMLFromProgram(program, output)` |
 
 For uncached conversions to paths you choose, use `Converters(layout)`: `onnxToProgram`, `programToPte` and
-`programToCoreML`. CLI paths are relative to the repository root.
+`programToCoreML`.
 
 ## Versions that must agree
 
@@ -137,5 +136,5 @@ For uncached conversions to paths you choose, use `Converters(layout)`: `onnxToP
 | executorch 1.2.0 | `pt2Topte/requirements.txt` and `ET_VERSION` in `runtime/build.sh` | The runtime must read the `.pte` format the converter writes. |
 
 After changing either version, run `./setupEnvs.sh` and `runtime/build.sh --clean` again. Also delete
-`~/.cache/amie`: the cache key covers converter sources and requirements, but not what is installed in the
+`~/.cache/modelrt`: the cache key covers converter sources and requirements, but not what is installed in the
 environments.

@@ -1,11 +1,11 @@
-package amie.runtime
+package modelrt.runtime
 
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 
 /** Element types, numbered as ExecuTorch's ScalarType (the codes the native runtime takes and returns). */
-enum class DType(val code: Int, val byteSize: Int) {
+public enum class DType(public val code: Int, public val byteSize: Int) {
     UINT8(0, 1),
     INT8(1, 1),
     INT16(2, 2),
@@ -17,9 +17,9 @@ enum class DType(val code: Int, val byteSize: Int) {
     BOOL(11, 1),
     BFLOAT16(15, 2);
 
-    companion object {
-        fun of(code: Int): DType = entries.firstOrNull { it.code == code }
-            ?: throw AmieRuntimeException("unsupported dtype code $code")
+    public companion object {
+        public fun of(code: Int): DType = entries.firstOrNull { it.code == code }
+            ?: throw NativeRuntimeException("unsupported dtype code $code")
     }
 }
 
@@ -27,8 +27,8 @@ enum class DType(val code: Int, val byteSize: Int) {
  * A tensor in native memory, row-major. The runtime reads inputs in place, so building a tensor once and
  * refilling it avoids a copy per call. A tensor owns its memory and frees it on [close].
  */
-class Tensor private constructor(
-    val dtype: DType,
+public class Tensor private constructor(
+    public val dtype: DType,
     shape: LongArray,
     private val arena: Arena,
     internal val segment: MemorySegment,
@@ -36,36 +36,36 @@ class Tensor private constructor(
     private val dims = shape.copyOf()
     @Volatile private var closed = false
 
-    val shape: LongArray get() = dims.copyOf()
-    val rank: Int get() = dims.size
-    val numel: Long = numelOf(dims)
+    public val shape: LongArray get() = dims.copyOf()
+    public val rank: Int get() = dims.size
+    public val numel: Long = numelOf(dims)
 
     internal val shapeRef: LongArray get() = dims
 
-    fun toFloatArray(): FloatArray = read(DType.FLOAT32) { segment.toArray(ValueLayout.JAVA_FLOAT) }
-    fun toDoubleArray(): DoubleArray = read(DType.FLOAT64) { segment.toArray(ValueLayout.JAVA_DOUBLE) }
-    fun toLongArray(): LongArray = read(DType.INT64) { segment.toArray(ValueLayout.JAVA_LONG) }
-    fun toIntArray(): IntArray = read(DType.INT32) { segment.toArray(ValueLayout.JAVA_INT) }
-    fun toBooleanArray(): BooleanArray = read(DType.BOOL) {
+    public fun toFloatArray(): FloatArray = read(DType.FLOAT32) { segment.toArray(ValueLayout.JAVA_FLOAT) }
+    public fun toDoubleArray(): DoubleArray = read(DType.FLOAT64) { segment.toArray(ValueLayout.JAVA_DOUBLE) }
+    public fun toLongArray(): LongArray = read(DType.INT64) { segment.toArray(ValueLayout.JAVA_LONG) }
+    public fun toIntArray(): IntArray = read(DType.INT32) { segment.toArray(ValueLayout.JAVA_INT) }
+    public fun toBooleanArray(): BooleanArray = read(DType.BOOL) {
         segment.toArray(ValueLayout.JAVA_BYTE).let { bytes -> BooleanArray(bytes.size) { bytes[it].toInt() != 0 } }
     }
 
     /** The raw bytes, for dtypes without a JVM array type (float16, bfloat16, uint8, ...). */
-    fun toByteArray(): ByteArray {
+    public fun toByteArray(): ByteArray {
         checkOpen()
         return segment.toArray(ValueLayout.JAVA_BYTE)
     }
 
     /** Copies [data] into this float32 tensor, for reusing one input across calls. */
-    fun copyFrom(data: FloatArray) {
+    public fun copyFrom(data: FloatArray) {
         write(DType.FLOAT32, data.size) { MemorySegment.copy(data, 0, segment, ValueLayout.JAVA_FLOAT, 0L, data.size) }
     }
 
-    fun copyFrom(data: LongArray) {
+    public fun copyFrom(data: LongArray) {
         write(DType.INT64, data.size) { MemorySegment.copy(data, 0, segment, ValueLayout.JAVA_LONG, 0L, data.size) }
     }
 
-    fun copyFrom(data: IntArray) {
+    public fun copyFrom(data: IntArray) {
         write(DType.INT32, data.size) { MemorySegment.copy(data, 0, segment, ValueLayout.JAVA_INT, 0L, data.size) }
     }
 
@@ -92,9 +92,9 @@ class Tensor private constructor(
         block()
     }
 
-    companion object {
+    public companion object {
         /** A zeroed tensor. Its memory is shared, so it can be used from any thread. */
-        fun zeros(dtype: DType, vararg shape: Long): Tensor {
+        public fun zeros(dtype: DType, vararg shape: Long): Tensor {
             require(shape.all { it >= 0 }) { "negative size in ${shape.contentToString()}" }
             val arena = Arena.ofShared()
             val bytes = numelOf(shape) * dtype.byteSize
@@ -102,16 +102,16 @@ class Tensor private constructor(
             return Tensor(dtype, shape, arena, segment)
         }
 
-        fun of(data: FloatArray, vararg shape: Long): Tensor = zeros(DType.FLOAT32, *shape).apply { copyFrom(data) }
-        fun of(data: LongArray, vararg shape: Long): Tensor = zeros(DType.INT64, *shape).apply { copyFrom(data) }
-        fun of(data: IntArray, vararg shape: Long): Tensor = zeros(DType.INT32, *shape).apply { copyFrom(data) }
+        public fun of(data: FloatArray, vararg shape: Long): Tensor = zeros(DType.FLOAT32, *shape).apply { copyFrom(data) }
+        public fun of(data: LongArray, vararg shape: Long): Tensor = zeros(DType.INT64, *shape).apply { copyFrom(data) }
+        public fun of(data: IntArray, vararg shape: Long): Tensor = zeros(DType.INT32, *shape).apply { copyFrom(data) }
 
         /** A float32 tensor of [shape] with every element set to [value]. */
-        fun full(value: Float, vararg shape: Long): Tensor =
+        public fun full(value: Float, vararg shape: Long): Tensor =
             of(FloatArray(Math.toIntExact(numelOf(shape))) { value }, *shape)
 
         /** A tensor holding a copy of [bytes], read as [dtype] with [shape]. */
-        fun fromBytes(dtype: DType, shape: LongArray, bytes: MemorySegment): Tensor {
+        public fun fromBytes(dtype: DType, shape: LongArray, bytes: MemorySegment): Tensor {
             val tensor = zeros(dtype, *shape)
             require(bytes.byteSize() == tensor.segment.byteSize()) {
                 "${bytes.byteSize()} bytes do not fit $dtype ${shape.contentToString()} (${tensor.segment.byteSize()} bytes)"

@@ -12,8 +12,8 @@ writePathAndEnv() {
 NCONV_A="AOTI4onnx"
 NCONV_B="pt2Topte"
 NCONV_C="pt2ToMlmodel"
-INSTALL_PATH="${XDG_CONFIG_HOME:-$HOME}/.local/share/amie/addOn"
-SCRIPTS_PATH="${XDG_CONFIG_HOME:-$HOME}/.local/share/amie/scripts"
+INSTALL_PATH="${XDG_CONFIG_HOME:-$HOME}/.local/share/modelrt/addOn"
+SCRIPTS_PATH="${XDG_CONFIG_HOME:-$HOME}/.local/share/modelrt/scripts"
 
 updateConfigFile() {
   echo "Moving NCOVN_A"

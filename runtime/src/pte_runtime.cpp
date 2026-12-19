@@ -1,10 +1,10 @@
-// ExecuTorch runtime behind the C functions in amie_runtime.h.
+// ExecuTorch runtime behind the C functions in pte_runtime.h.
 //
 // A model is an executorch::extension::Module over a memory-mapped .pte, with its .ptd weight files.
 // Each run wraps the caller's buffers as tensors without copying, executes the method, and copies the
 // outputs out: ExecuTorch returns outputs in the method's planned memory, which the next run overwrites.
 
-#include "amie_runtime.h"
+#include "pte_runtime.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -22,8 +22,8 @@
 #include <executorch/runtime/core/error.h>
 #include <executorch/runtime/platform/runtime.h>
 
-#ifndef AMIE_EXECUTORCH_VERSION
-#define AMIE_EXECUTORCH_VERSION "unknown"
+#ifndef PTE_EXECUTORCH_VERSION
+#define PTE_EXECUTORCH_VERSION "unknown"
 #endif
 
 namespace {
@@ -40,7 +40,7 @@ using executorch::runtime::Tag;
 
 thread_local std::string last_error;
 
-// The failure of a call, carried to the C boundary and stored for amie_last_error.
+// The failure of a call, carried to the C boundary and stored for pte_last_error.
 struct Failure {
     std::string message;
 };
@@ -70,9 +70,9 @@ T guarded(T fallback, F&& body) {
     } catch (const Failure& failure) {
         last_error = failure.message;
     } catch (const std::exception& e) {
-        last_error = std::string("amie_runtime: ") + e.what();
+        last_error = std::string("pte_runtime: ") + e.what();
     } catch (...) {
-        last_error = "amie_runtime: unknown C++ exception";
+        last_error = "pte_runtime: unknown C++ exception";
     }
     return fallback;
 }
@@ -136,7 +136,7 @@ int32_t write_value(const Value& value, int32_t* is_tensor, int32_t* dtype, int6
 
 }  // namespace
 
-struct AmieModel {
+struct PteModel {
     std::unique_ptr<Module> module;
     std::vector<std::string> method_names;
     bool has_data_files = false;
@@ -166,7 +166,7 @@ bool file_exists(const std::string& path) {
 
 // A program whose XNNPACK weights were moved to a .ptd has no weights of its own, and ExecuTorch's XNNPACK
 // delegate dereferences the missing data map instead of failing. Refuse such a program up front.
-void require_embedded_delegate_weights(AmieModel& model, const std::string& pte_path) {
+void require_embedded_delegate_weights(PteModel& model, const std::string& pte_path) {
     if (model.module->program()->get_named_data_map().ok()) return;
     for (const auto& name : model.method_names) {
         if (model.meta(name.c_str()).uses_backend("XnnpackBackend")) {
@@ -177,20 +177,20 @@ void require_embedded_delegate_weights(AmieModel& model, const std::string& pte_
 
 }  // namespace
 
-struct AmieOutput {
+struct PteOutput {
     int32_t dtype;
     std::vector<int64_t> shape;
     std::vector<uint8_t> data;
 };
 
-struct AmieOutputs {
-    std::vector<AmieOutput> values;
+struct PteOutputs {
+    std::vector<PteOutput> values;
 };
 
 extern "C" {
 
-AmieModel* amie_model_load(const char* pte_path, const char* const* ptd_paths, size_t n_ptd) {
-    return guarded<AmieModel*>(nullptr, [&]() -> AmieModel* {
+PteModel* pte_model_load(const char* pte_path, const char* const* ptd_paths, size_t n_ptd) {
+    return guarded<PteModel*>(nullptr, [&]() -> PteModel* {
         if (!pte_path) fail("null .pte path");
         executorch::runtime::runtime_init();
 
@@ -206,7 +206,7 @@ AmieModel* amie_model_load(const char* pte_path, const char* const* ptd_paths, s
         }
         const bool has_data_files = !data_files.empty();
 
-        auto model = std::make_unique<AmieModel>();
+        auto model = std::make_unique<PteModel>();
         model->module = std::make_unique<Module>(pte_path, std::move(data_files), Module::LoadMode::Mmap);
         check(model->module->load(), std::string("loading ") + pte_path);
         for (const auto& name : take(model->module->method_names(), "method_names")) {
@@ -218,18 +218,18 @@ AmieModel* amie_model_load(const char* pte_path, const char* const* ptd_paths, s
     });
 }
 
-void amie_model_free(AmieModel* model) {
+void pte_model_free(PteModel* model) {
     delete model;
 }
 
-int32_t amie_model_num_methods(AmieModel* model) {
+int32_t pte_model_num_methods(PteModel* model) {
     return guarded<int32_t>(-1, [&]() -> int32_t {
         if (!model) fail("null model");
         return static_cast<int32_t>(model->method_names.size());
     });
 }
 
-const char* amie_model_method_name(AmieModel* model, size_t index) {
+const char* pte_model_method_name(PteModel* model, size_t index) {
     return guarded<const char*>(nullptr, [&]() -> const char* {
         if (!model) fail("null model");
         if (index >= model->method_names.size()) fail("method index " + std::to_string(index) + " out of range");
@@ -237,7 +237,7 @@ const char* amie_model_method_name(AmieModel* model, size_t index) {
     });
 }
 
-int32_t amie_method_num_inputs(AmieModel* model, const char* method) {
+int32_t pte_method_num_inputs(PteModel* model, const char* method) {
     return guarded<int32_t>(-1, [&]() -> int32_t {
         if (!model) fail("null model");
         std::lock_guard<std::mutex> lock(model->mutex);
@@ -245,7 +245,7 @@ int32_t amie_method_num_inputs(AmieModel* model, const char* method) {
     });
 }
 
-int32_t amie_method_num_outputs(AmieModel* model, const char* method) {
+int32_t pte_method_num_outputs(PteModel* model, const char* method) {
     return guarded<int32_t>(-1, [&]() -> int32_t {
         if (!model) fail("null model");
         std::lock_guard<std::mutex> lock(model->mutex);
@@ -253,7 +253,7 @@ int32_t amie_method_num_outputs(AmieModel* model, const char* method) {
     });
 }
 
-int32_t amie_method_input(AmieModel* model, const char* method, size_t index, int32_t* is_tensor, int32_t* dtype,
+int32_t pte_method_input(PteModel* model, const char* method, size_t index, int32_t* is_tensor, int32_t* dtype,
                           int64_t* shape, size_t shape_cap, size_t* ndim) {
     return guarded<int32_t>(-1, [&]() -> int32_t {
         if (!model) fail("null model");
@@ -266,7 +266,7 @@ int32_t amie_method_input(AmieModel* model, const char* method, size_t index, in
     });
 }
 
-int32_t amie_method_output(AmieModel* model, const char* method, size_t index, int32_t* is_tensor, int32_t* dtype,
+int32_t pte_method_output(PteModel* model, const char* method, size_t index, int32_t* is_tensor, int32_t* dtype,
                            int64_t* shape, size_t shape_cap, size_t* ndim) {
     return guarded<int32_t>(-1, [&]() -> int32_t {
         if (!model) fail("null model");
@@ -279,9 +279,9 @@ int32_t amie_method_output(AmieModel* model, const char* method, size_t index, i
     });
 }
 
-AmieOutputs* amie_model_run(AmieModel* model, const char* method, size_t n_inputs, const void* const* data,
+PteOutputs* pte_model_run(PteModel* model, const char* method, size_t n_inputs, const void* const* data,
                             const int32_t* dtypes, const int64_t* const* shapes, const size_t* ndims) {
-    return guarded<AmieOutputs*>(nullptr, [&]() -> AmieOutputs* {
+    return guarded<PteOutputs*>(nullptr, [&]() -> PteOutputs* {
         if (!model) fail("null model");
         if (!method) fail("null method name");
         if (n_inputs > 0 && (!data || !dtypes || !shapes || !ndims)) fail("null input arrays");
@@ -313,11 +313,11 @@ AmieOutputs* amie_model_run(AmieModel* model, const char* method, size_t n_input
         }
         auto values = take(std::move(executed), std::string("running ") + method);
 
-        auto outputs = std::make_unique<AmieOutputs>();
+        auto outputs = std::make_unique<PteOutputs>();
         outputs->values.reserve(values.size());
         for (size_t i = 0; i < values.size(); ++i) {
             const EValue& value = values[i];
-            AmieOutput out;
+            PteOutput out;
             if (value.isTensor()) {
                 const auto& tensor = value.toTensor();
                 out.dtype = static_cast<int32_t>(tensor.scalar_type());
@@ -347,11 +347,11 @@ AmieOutputs* amie_model_run(AmieModel* model, const char* method, size_t n_input
     });
 }
 
-size_t amie_outputs_count(const AmieOutputs* outputs) {
+size_t pte_outputs_count(const PteOutputs* outputs) {
     return outputs ? outputs->values.size() : 0;
 }
 
-int32_t amie_outputs_get(const AmieOutputs* outputs, size_t index, int32_t* dtype, const int64_t** shape,
+int32_t pte_outputs_get(const PteOutputs* outputs, size_t index, int32_t* dtype, const int64_t** shape,
                          size_t* ndim, const void** data, size_t* nbytes) {
     return guarded<int32_t>(-1, [&]() -> int32_t {
         if (!outputs) fail("null outputs");
@@ -366,11 +366,11 @@ int32_t amie_outputs_get(const AmieOutputs* outputs, size_t index, int32_t* dtyp
     });
 }
 
-void amie_outputs_free(AmieOutputs* outputs) {
+void pte_outputs_free(PteOutputs* outputs) {
     delete outputs;
 }
 
-size_t amie_last_error(char* buf, size_t cap) {
+size_t pte_last_error(char* buf, size_t cap) {
     if (buf && cap > 0) {
         size_t n = std::min(cap - 1, last_error.size());
         std::memcpy(buf, last_error.data(), n);
@@ -379,8 +379,8 @@ size_t amie_last_error(char* buf, size_t cap) {
     return last_error.size();
 }
 
-const char* amie_runtime_version(void) {
-    return AMIE_EXECUTORCH_VERSION;
+const char* pte_runtime_version(void) {
+    return PTE_EXECUTORCH_VERSION;
 }
 
 }  // extern "C"

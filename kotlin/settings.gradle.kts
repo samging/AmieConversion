@@ -1,1 +1,1 @@
-rootProject.name = "amie-conversion"
+rootProject.name = "modelrt"

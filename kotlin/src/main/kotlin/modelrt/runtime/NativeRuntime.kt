@@ -1,4 +1,4 @@
-package amie.runtime
+package modelrt.runtime
 
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
@@ -12,45 +12,45 @@ import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.invoke.MethodHandle
 import java.nio.file.Path
 
-class AmieRuntimeException(message: String) : RuntimeException(message)
+public class NativeRuntimeException(message: String) : RuntimeException(message)
 
 /**
- * The functions of libamie_runtime (runtime/include/amie_runtime.h), bound with the JVM's foreign function
+ * The functions of libpte_runtime (runtime/include/pte_runtime.h), bound with the JVM's foreign function
  * API. Only [ExecuTorchRuntime] and [Model] call these; size_t is 64-bit on every supported platform.
  */
 internal class NativeRuntime(val libraryPath: Path) {
     private val linker = Linker.nativeLinker()
     private val lookup = SymbolLookup.libraryLookup(libraryPath, Arena.global())
 
-    val load = bind("amie_model_load", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_LONG))
-    val free = bind("amie_model_free", FunctionDescriptor.ofVoid(ADDRESS))
-    val numMethods = bind("amie_model_num_methods", FunctionDescriptor.of(JAVA_INT, ADDRESS))
-    val methodName = bind("amie_model_method_name", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_LONG))
-    val numInputs = bind("amie_method_num_inputs", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS))
-    val numOutputs = bind("amie_method_num_outputs", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS))
+    val load = bind("pte_model_load", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_LONG))
+    val free = bind("pte_model_free", FunctionDescriptor.ofVoid(ADDRESS))
+    val numMethods = bind("pte_model_num_methods", FunctionDescriptor.of(JAVA_INT, ADDRESS))
+    val methodName = bind("pte_model_method_name", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_LONG))
+    val numInputs = bind("pte_method_num_inputs", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS))
+    val numOutputs = bind("pte_method_num_outputs", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS))
     private val valueDescriptor =
         FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS)
-    val input = bind("amie_method_input", valueDescriptor)
-    val output = bind("amie_method_output", valueDescriptor)
+    val input = bind("pte_method_input", valueDescriptor)
+    val output = bind("pte_method_output", valueDescriptor)
     val run = bind(
-        "amie_model_run",
+        "pte_model_run",
         FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, ADDRESS),
     )
-    val outputsCount = bind("amie_outputs_count", FunctionDescriptor.of(JAVA_LONG, ADDRESS))
+    val outputsCount = bind("pte_outputs_count", FunctionDescriptor.of(JAVA_LONG, ADDRESS))
     val outputsGet = bind(
-        "amie_outputs_get",
+        "pte_outputs_get",
         FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS),
     )
-    val outputsFree = bind("amie_outputs_free", FunctionDescriptor.ofVoid(ADDRESS))
-    private val lastErrorHandle = bind("amie_last_error", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG))
-    private val versionHandle = bind("amie_runtime_version", FunctionDescriptor.of(ADDRESS))
+    val outputsFree = bind("pte_outputs_free", FunctionDescriptor.ofVoid(ADDRESS))
+    private val lastErrorHandle = bind("pte_last_error", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG))
+    private val versionHandle = bind("pte_runtime_version", FunctionDescriptor.of(ADDRESS))
 
     val version: String =
         (versionHandle.invokeWithArguments() as MemorySegment).reinterpret(Long.MAX_VALUE).getString(0L)
 
     private fun bind(name: String, descriptor: FunctionDescriptor): MethodHandle {
         val symbol = lookup.find(name).orElseThrow {
-            AmieRuntimeException("$libraryPath has no $name; rebuild it with runtime/build.sh")
+            NativeRuntimeException("$libraryPath has no $name; rebuild it with runtime/build.sh")
         }
         return linker.downcallHandle(symbol, descriptor)
     }
@@ -63,5 +63,5 @@ internal class NativeRuntime(val libraryPath: Path) {
         buffer.getString(0L)
     }
 
-    fun fail(): Nothing = throw AmieRuntimeException(lastError())
+    fun fail(): Nothing = throw NativeRuntimeException(lastError())
 }

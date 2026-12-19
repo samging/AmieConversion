@@ -6,5 +6,16 @@
     <mapping directory="$PROJECT_DIR$/pt2ToMlmodel" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/pt2Topte" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/backends/xnnpack/third-party/FP16" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/backends/xnnpack/third-party/FXdiv" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/backends/xnnpack/third-party/XNNPACK" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/backends/xnnpack/third-party/cpuinfo" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/backends/xnnpack/third-party/pthreadpool" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/kernels/optimized/third-party/eigen" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/third-party/flatbuffers" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/third-party/flatcc" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/third-party/gflags" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/third-party/json" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/runtime/third_party/executorch/third-party/pocketfft" vcs="Git" />
   </component>
 </project>

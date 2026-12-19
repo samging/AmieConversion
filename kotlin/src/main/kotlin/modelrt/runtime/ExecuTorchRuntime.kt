@@ -1,4 +1,4 @@
-package amie.runtime
+package modelrt.runtime
 
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
@@ -14,12 +14,12 @@ import kotlin.concurrent.read
 import kotlin.concurrent.write
 
 /** One input or output of a method. Non-tensor values (ints, floats, bools) have no dtype or shape. */
-data class ValueSpec(val isTensor: Boolean, val dtype: DType?, val shape: List<Long>?)
+public data class ValueSpec(val isTensor: Boolean, val dtype: DType?, val shape: List<Long>?)
 
-data class MethodSignature(val name: String, val inputs: List<ValueSpec>, val outputs: List<ValueSpec>)
+public data class MethodSignature(val name: String, val inputs: List<ValueSpec>, val outputs: List<ValueSpec>)
 
 /**
- * The ExecuTorch engine: the native libamie_runtime library, loaded once per JVM.
+ * The ExecuTorch engine: the native libpte_runtime library, loaded once per JVM.
  *
  * ```
  * val runtime = ExecuTorchRuntime.default()
@@ -28,16 +28,16 @@ data class MethodSignature(val name: String, val inputs: List<ValueSpec>, val ou
  * }
  * ```
  */
-class ExecuTorchRuntime private constructor(private val native: NativeRuntime) {
+public class ExecuTorchRuntime private constructor(private val native: NativeRuntime) {
     /** The ExecuTorch version the native library was built from. */
-    val version: String get() = native.version
-    val libraryPath: Path get() = native.libraryPath
+    public val version: String get() = native.version
+    public val libraryPath: Path get() = native.libraryPath
 
     /**
      * Loads a .pte program with the .ptd files holding its weights. With no [ptd] given, a `<name>.ptd` next
      * to the .pte is used if there is one, which is where pt2Topte writes it.
      */
-    fun load(pte: Path, ptd: List<Path> = emptyList()): Model {
+    public fun load(pte: Path, ptd: List<Path> = emptyList()): Model {
         require(Files.isRegularFile(pte)) { "no .pte at $pte" }
         ptd.forEach { require(Files.isRegularFile(it)) { "no .ptd at $it" } }
         val handle = Arena.ofConfined().use { arena ->
@@ -53,22 +53,22 @@ class ExecuTorchRuntime private constructor(private val native: NativeRuntime) {
         return Model(native, handle, pte)
     }
 
-    companion object {
+    public companion object {
         private val loaded = ConcurrentHashMap<Path, ExecuTorchRuntime>()
 
         /** The runtime library at [library]. */
-        fun load(library: Path): ExecuTorchRuntime {
+        public fun load(library: Path): ExecuTorchRuntime {
             val path = library.toAbsolutePath().normalize()
             require(Files.isRegularFile(path)) { "no runtime library at $path; build it with runtime/build.sh" }
             return loaded.computeIfAbsent(path) { ExecuTorchRuntime(NativeRuntime(it)) }
         }
 
         /**
-         * Finds the runtime library, in order: the system property `amie.runtime.lib`, the environment variable
-         * `AMIE_RUNTIME_LIB`, the copy bundled in this jar (`native/<os>-<arch>/`), and
+         * Finds the runtime library, in order: the system property `modelrt.runtime.lib`, the environment variable
+         * `MODELRT_RUNTIME_LIB`, the copy bundled in this jar (`native/<os>-<arch>/`), and
          * `runtime/dist/<os>-<arch>/` under [searchRoot].
          */
-        fun default(searchRoot: Path? = null): ExecuTorchRuntime = load(resolveLibrary(searchRoot))
+        public fun default(searchRoot: Path? = null): ExecuTorchRuntime = load(resolveLibrary(searchRoot))
 
         internal fun platform(): String {
             val os = System.getProperty("os.name").lowercase()
@@ -76,24 +76,24 @@ class ExecuTorchRuntime private constructor(private val native: NativeRuntime) {
             val osName = when {
                 "mac" in os -> "macos"
                 "linux" in os -> "linux"
-                else -> throw AmieRuntimeException("unsupported OS: $os")
+                else -> throw NativeRuntimeException("unsupported OS: $os")
             }
             val archName = when (arch) {
                 "aarch64", "arm64" -> "aarch64"
                 "amd64", "x86_64" -> "x86_64"
-                else -> throw AmieRuntimeException("unsupported architecture: $arch")
+                else -> throw NativeRuntimeException("unsupported architecture: $arch")
             }
             return "$osName-$archName"
         }
 
         private fun resolveLibrary(searchRoot: Path?): Path {
-            System.getProperty("amie.runtime.lib")?.let { return Path.of(it) }
-            System.getenv("AMIE_RUNTIME_LIB")?.let { return Path.of(it) }
+            System.getProperty("modelrt.runtime.lib")?.let { return Path.of(it) }
+            System.getenv("MODELRT_RUNTIME_LIB")?.let { return Path.of(it) }
 
-            val name = System.mapLibraryName("amie_runtime")
+            val name = System.mapLibraryName("pte_runtime")
             val resource = "/native/${platform()}/$name"
             ExecuTorchRuntime::class.java.getResourceAsStream(resource)?.use { stream ->
-                val dir = Files.createTempDirectory("amie_runtime")
+                val dir = Files.createTempDirectory("pte_runtime")
                 val file = dir.resolve(name)
                 Files.copy(stream, file, StandardCopyOption.REPLACE_EXISTING)
                 file.toFile().deleteOnExit()
@@ -103,10 +103,10 @@ class ExecuTorchRuntime private constructor(private val native: NativeRuntime) {
 
             val built = searchRoot?.resolve("runtime/dist/${platform()}/$name")
             if (built != null && Files.isRegularFile(built)) return built
-            throw AmieRuntimeException(
+            throw NativeRuntimeException(
                 "no runtime library: not bundled at $resource" +
                     (built?.let { ", none at $it" } ?: "") +
-                    "; build it with runtime/build.sh or set -Damie.runtime.lib=<path>",
+                    "; build it with runtime/build.sh or set -Dmodelrt.runtime.lib=<path>",
             )
         }
     }
@@ -116,16 +116,16 @@ class ExecuTorchRuntime private constructor(private val native: NativeRuntime) {
  * A loaded ExecuTorch program. Several threads can call one model; the runtime runs one call at a time per
  * model, since a method reuses its memory between calls. [close] waits for running calls before freeing it.
  */
-class Model internal constructor(
+public class Model internal constructor(
     private val native: NativeRuntime,
     private var handle: MemorySegment?,
-    val source: Path,
+    public val source: Path,
 ) : AutoCloseable {
     private val lock = ReentrantReadWriteLock()
     private val signatures = ConcurrentHashMap<String, MethodSignature>()
 
     /** The program's method names, such as `forward`. */
-    val methods: List<String> = withHandle { h ->
+    public val methods: List<String> = withHandle { h ->
         val count = native.numMethods.invokeWithArguments(h) as Int
         if (count < 0) native.fail()
         (0 until count).map { i ->
@@ -135,7 +135,7 @@ class Model internal constructor(
         }
     }
 
-    fun signature(method: String = "forward"): MethodSignature = signatures.getOrPut(method) {
+    public fun signature(method: String = "forward"): MethodSignature = signatures.getOrPut(method) {
         require(method in methods) { "no method $method in $source (methods: $methods)" }
         withHandle { h ->
             Arena.ofConfined().use { arena ->
@@ -150,12 +150,12 @@ class Model internal constructor(
     }
 
     /** Runs `forward`. The caller closes the returned tensors. */
-    fun forward(vararg inputs: Tensor): List<Tensor> = run("forward", inputs.toList())
+    public fun forward(vararg inputs: Tensor): List<Tensor> = run("forward", inputs.toList())
 
     /**
      * Runs [method] on [inputs], which are read in place. The outputs are copies the caller owns and closes.
      */
-    fun run(method: String, inputs: List<Tensor>): List<Tensor> {
+    public fun run(method: String, inputs: List<Tensor>): List<Tensor> {
         checkInputs(signature(method), inputs)
         return withHandle { h ->
             Arena.ofConfined().use { arena ->
