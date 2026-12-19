@@ -10,7 +10,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
-import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -37,9 +36,7 @@ class ModelPipelineTest {
     @Test
     fun `ExportedProgram runs on the C++ runtime and matches PyTorch`() {
         val input = FloatArray(10) { it / 10f }
-        val expected = pythonFloats(
-            layout.pteEnv.run(listOf("-c", REFERENCE_PROGRAM, program.toString())).stdout,
-        )
+        val expected = Fixtures.programReference(pipeline, program)
         for (backend in PteBackend.entries) {
             pipeline.loadProgram(program, backend).use { model ->
                 val signature = model.signature()
@@ -51,7 +48,7 @@ class ModelPipelineTest {
                     val (y) = model.forward(x)
                     y.use {
                         assertContentEquals(longArrayOf(1, 5), it.shape)
-                        assertClose(expected, it.toFloatArray(), 1e-5f, "$backend")
+                        Fixtures.assertClose(expected, it.toFloatArray(), 1e-5f, "$backend")
                     }
                 }
             }
@@ -75,10 +72,8 @@ class ModelPipelineTest {
 
     @Test
     fun `ONNX to pte matches ONNX Runtime`() {
-        val dir = Files.createTempDirectory("modelrt-onnx")
-        val onnx = dir.resolve("small_cnn.onnx")
-        layout.onnxEnv.run(listOf("-c", MAKE_ONNX, onnx.toString()))
-        val expected = pythonFloats(layout.onnxEnv.run(listOf("-c", REFERENCE_ONNX, onnx.toString())).stdout)
+        val onnx = Fixtures.smallCnn(layout)
+        val expected = Fixtures.onnxReference(pipeline, onnx)
 
         for (backend in PteBackend.entries) {
             pipeline.loadOnnx(onnx, longArrayOf(1, 3, 16, 16), backend).use { model ->
@@ -86,10 +81,27 @@ class ModelPipelineTest {
                 Tensor.full(0.5f, 1, 3, 16, 16).use { x ->
                     model.forward(x).single().use { y ->
                         assertContentEquals(longArrayOf(1, 4), y.shape)
-                        assertClose(expected, y.toFloatArray(), 1e-4f, "$backend")
+                        Fixtures.assertClose(expected, y.toFloatArray(), 1e-4f, "$backend")
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun `writePte puts the pte where it is asked, the program it comes from cached`(@org.junit.jupiter.api.io.TempDir out: Path) {
+        val onnx = Fixtures.smallCnn(layout)
+        val shapes = modelrt.plan.Shapes.of(longArrayOf(1, 3, 16, 16))
+        val written = pipeline.writePte(onnx, out.resolve("cnn/cnn.pte"), shapes)
+        assertEquals(out.resolve("cnn/cnn.pte"), written.pte)
+        assertEquals(listOf(out.resolve("cnn/cnn.ptd")), written.ptd)
+        assertTrue(java.nio.file.Files.isRegularFile(out.resolve("cnn/cnn.meta.json")), "its inputs' names beside it")
+        // The program was cached: a second write lowers only
+        val before = pipeline.conversionsRun
+        pipeline.writePte(onnx, out.resolve("again/cnn.pte"), shapes)
+        assertEquals(before + 1, pipeline.conversionsRun)
+        pipeline.loadPte(written).use { model ->
+            Tensor.full(0.5f, 1, 3, 16, 16).use { x -> model.forward(x).single().use { assertContentEquals(longArrayOf(1, 4), it.shape) } }
         }
     }
 
@@ -138,41 +150,5 @@ class ModelPipelineTest {
         val output = Files.createTempDirectory("modelrt-coreml").resolve("model.mlpackage")
         pipeline.coreMLFromProgram(program, output)
         assertTrue(Files.isRegularFile(output.resolve("Manifest.json")), "no .mlpackage at $output")
-    }
-
-    private fun pythonFloats(stdout: String): FloatArray =
-        stdout.trim().lines().last().removePrefix("[").removeSuffix("]").split(",").map { it.trim().toFloat() }.toFloatArray()
-
-    private fun assertClose(expected: FloatArray, actual: FloatArray, tolerance: Float, what: String) {
-        assertEquals(expected.size, actual.size, "$what: element count")
-        val worst = expected.indices.maxOf { abs(expected[it] - actual[it]) }
-        assertTrue(worst <= tolerance, "$what: max abs diff $worst > $tolerance\nexpected ${expected.toList()}\nactual   ${actual.toList()}")
-    }
-
-    private companion object {
-        val REFERENCE_PROGRAM = """
-            import json, sys, torch
-            program = torch.export.load(sys.argv[1])
-            x = (torch.arange(10, dtype=torch.float32) / 10).reshape(1, 10)
-            print(json.dumps(program.module()(x).flatten().tolist()))
-        """.trimIndent()
-
-        val MAKE_ONNX = """
-            import sys, torch, torch.nn as nn
-            torch.manual_seed(0)
-            model = nn.Sequential(
-                nn.Conv2d(3, 8, 3, padding=1), nn.BatchNorm2d(8), nn.ReLU(), nn.MaxPool2d(2),
-                nn.Flatten(), nn.Linear(8 * 8 * 8, 4),
-            ).eval()
-            torch.onnx.export(model, (torch.randn(1, 3, 16, 16),), sys.argv[1],
-                              input_names=["input"], output_names=["output"], opset_version=17, dynamo=False)
-        """.trimIndent()
-
-        val REFERENCE_ONNX = """
-            import json, sys, numpy as np, onnxruntime as ort
-            session = ort.InferenceSession(sys.argv[1], providers=["CPUExecutionProvider"])
-            x = np.full((1, 3, 16, 16), 0.5, dtype=np.float32)
-            print(json.dumps(session.run(None, {session.get_inputs()[0].name: x})[0].flatten().tolist()))
-        """.trimIndent()
     }
 }

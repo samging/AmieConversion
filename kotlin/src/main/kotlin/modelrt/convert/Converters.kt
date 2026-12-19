@@ -1,7 +1,9 @@
 package modelrt.convert
 
+import modelrt.plan.InputPlan
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 
 /** Element type the ONNX model is converted in. */
 public enum class ExportDType(public val cliName: String) { FLOAT32("float32"), FLOAT16("float16"), BFLOAT16("bfloat16") }
@@ -13,62 +15,58 @@ public enum class PteBackend(public val cliName: String) { XNNPACK("xnnpack"), P
 public data class PteFiles(val pte: Path, val ptd: List<Path>)
 
 /**
- * The three Python converters, each run in its own environment:
+ * The three converters, used as Python libraries by AmieConversion's `amieconv`, each in its own environment's
+ * worker (one long-lived process each, called by module and function, never by command line):
  *
  * ```
- * ONNX --onnxToProgram--> ExportedProgram .pt2 --programToPte----> .pte + .ptd   (ExecuTorch runtime)
- *                                              \--programToCoreML-> .mlpackage   (CoreML)
+ * ONNX --onnxToProgram--> ExportedProgram .pt2 --programToPte----> .pte + .ptd   amieconv.export (AOTI4onnx), amieconv.lower (pt2Topte)
+ *  \                                           \--programToCoreML-> .mlpackage   amieconv.lower (pt2ToMlmodel)
+ *   \--onnxToAoti--> AOTInductor .pt2                                             amieconv.export (AOTI4onnx)
  * ```
- * The ExportedProgram (torch.export.save) is the format every converter shares.
+ * What an ONNX model is converted *with*, its inputs ([InputPlan]), comes from the rules (modelrt.plan) and its
+ * digest; here nothing is decided. Uncached: [modelrt.ModelPipeline] caches.
  */
-public class Converters(public val layout: ConverterLayout = ConverterLayout.discover()) {
+public class Converters(public val layout: ConverterLayout = ConverterLayout.discover()) : AutoCloseable {
 
-    /** ONNX -> ExportedProgram, with AOTI4onnx. [inputShape] pins a static input shape (default: from the model). */
-    public fun onnxToProgram(
-        onnx: Path,
-        output: Path,
-        inputShape: LongArray? = null,
-        dtype: ExportDType = ExportDType.FLOAT32,
-    ): Path {
+    /** What [path] (ONNX, a .pt2, TorchScript) is, from amieconv.digest: its JSON. */
+    @Suppress("UNCHECKED_CAST")
+    public fun digest(path: Path): Map<String, Any?> {
+        if (!Files.exists(path)) throw ConversionException("no model at $path")
+        return layout.onnxEnv.worker.call("amieconv.digest", "any_file", mapOf("path" to path), Duration.ofMinutes(10)) as Map<String, Any?>
+    }
+
+    /** ONNX -> ExportedProgram with [inputs] (each pinned to its shape), floats computed in [dtype]. */
+    public fun onnxToProgram(onnx: Path, output: Path, inputs: List<InputPlan>, dtype: ExportDType = ExportDType.FLOAT32): Path {
         requireFile(onnx, "ONNX model")
-        val args = mutableListOf(
-            "onnx_aoti/onnx_aoti.py",
-            "--format", "program",
-            "--input", onnx.abs(),
-            "--output", output.abs(),
-            "--dtype", dtype.cliName,
-        )
-        if (inputShape != null) args += listOf("--input-shape", inputShape.joinToString(","))
         prepare(output)
-        layout.onnxEnv.run(args)
+        layout.onnxEnv.worker.call("amieconv.export", "onnx_to_program", exportArgs(onnx, output, inputs, dtype))
         return produced(output)
     }
 
+    /** ONNX -> AOTInductor package (compiled for libtorch, AotiRuntime runs it), with its inputs in `model_meta.json`. */
+    public fun onnxToAoti(onnx: Path, output: Path, inputs: List<InputPlan>, dtype: ExportDType = ExportDType.FLOAT32): Path {
+        requireFile(onnx, "ONNX model")
+        prepare(output)
+        layout.onnxEnv.worker.call("amieconv.export", "onnx_to_aoti", exportArgs(onnx, output, inputs, dtype))
+        return produced(output)
+    }
+
+    private fun exportArgs(onnx: Path, output: Path, inputs: List<InputPlan>, dtype: ExportDType) =
+        mapOf("onnx" to onnx, "output" to output, "inputs" to inputs.map { it.toJson() }, "dtype" to dtype.cliName)
+
     /**
-     * ExportedProgram -> ExecuTorch, with pt2Topte. With [externalWeights] the weights are written next to
-     * [output] as `<name>.ptd`. [verify] also runs the result in ExecuTorch's Python runtime and compares it
-     * with the ExportedProgram.
+     * ExportedProgram -> ExecuTorch, with pt2Topte. With [externalWeights] the weights are written next to [output] as
+     * `<name>.ptd`; the program's inputs and outputs go beside it as `<name>.meta.json`.
      */
-    public fun programToPte(
-        program: Path,
-        output: Path,
-        backend: PteBackend = PteBackend.XNNPACK,
-        externalWeights: Boolean = true,
-        verify: Boolean = false,
-    ): PteFiles {
+    public fun programToPte(program: Path, output: Path, backend: PteBackend = PteBackend.XNNPACK, externalWeights: Boolean = true): PteFiles {
         requireFile(program, "ExportedProgram")
-        val args = mutableListOf(
-            "main.py",
-            "--input", program.abs(),
-            "--output", output.abs(),
-            "--backend", backend.cliName,
-            "--weights", if (externalWeights) "external" else "embedded",
-        )
-        if (verify) args += "--verify"
         prepare(output)
         val ptd = output.resolveSibling(output.fileName.toString().substringBeforeLast('.') + ".ptd")
         Files.deleteIfExists(ptd)
-        layout.pteEnv.run(args)
+        layout.pteEnv.worker.call(
+            "amieconv.lower", "program_to_pte",
+            mapOf("program" to program, "output" to output, "backend" to backend.cliName, "external_weights" to externalWeights),
+        )
         return PteFiles(produced(output), listOfNotNull(ptd.takeIf { Files.isRegularFile(it) }))
     }
 
@@ -76,9 +74,12 @@ public class Converters(public val layout: ConverterLayout = ConverterLayout.dis
     public fun programToCoreML(program: Path, output: Path): Path {
         requireFile(program, "ExportedProgram")
         prepare(output)
-        layout.coremlEnv.run(listOf("main.py", "--input", program.abs(), "--output", output.abs()))
+        layout.coremlEnv.worker.call("amieconv.lower", "program_to_mlpackage", mapOf("program" to program, "output" to output))
         return produced(output)
     }
+
+    /** Ends the environments' workers; the next call starts them again. */
+    override fun close(): Unit = layout.stopWorkers()
 
     private fun requireFile(path: Path, what: String) {
         if (!Files.isRegularFile(path)) throw ConversionException("no $what at $path")
@@ -92,6 +93,4 @@ public class Converters(public val layout: ConverterLayout = ConverterLayout.dis
         if (!Files.exists(output)) throw ConversionException("the converter finished but wrote nothing at $output")
         return output
     }
-
-    private fun Path.abs(): String = toAbsolutePath().normalize().toString()
 }

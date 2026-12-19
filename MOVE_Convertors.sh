@@ -28,6 +28,10 @@ updateConfigFile() {
   echo "Moving NCOVN_C"
   mkdir -p $INSTALL_PATH/$NCONV_C && mv $CURRENT/$NCONV_C/ $INSTALL_PATH/$NCONV_C
   writePathAndEnv $CURRENT/$NCONV_C $INSTALL_PATH/$NCONV_C
+
+  # AmieConversion's own Python, which the JVM calls the converters through
+  echo "Moving amieconv"
+  mkdir -p $INSTALL_PATH && cp -R $CURRENT/amieconv $INSTALL_PATH/
 }
 
 

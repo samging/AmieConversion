@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Builds libpte_runtime (ExecuTorch, statically linked) and the pte_run smoke tool.
+# Builds libpte_runtime (ExecuTorch, statically linked; CoreML on macOS) and the pte_run smoke tool, then
+# libaoti_runtime (AOTInductor packages) against the libtorch of AOTI4onnx's environment, when it has one.
 #
 # ExecuTorch is fetched into third_party/executorch at ET_VERSION, which must match the executorch package
 # pinned in pt2Topte/requirements.txt: the .pte files that converter writes are read by this runtime.
 # ExecuTorch's build generates its kernel registrations with Python; it uses pt2Topte's environment
 # (run ../setupEnvs.sh pt2Topte first), so no package is installed anywhere else.
 #
-# Output: dist/<os>-<arch>/libpte_runtime.{dylib,so} and dist/<os>-<arch>/pte_run
+# Output: dist/<os>-<arch>/libpte_runtime.{dylib,so}, dist/<os>-<arch>/pte_run and dist/<os>-<arch>/libaoti_runtime.{dylib,so}
+# libaoti_runtime finds libtorch where it was built against (AOTI_TORCH_DIR, default AOTI4onnx/.venv's torch)
 # Usage: build.sh [--clean]
 set -euo pipefail
 
@@ -34,8 +36,8 @@ et_submodules=(
 )
 
 case "$(uname -s)" in
-    Darwin) os=macos; lib=libpte_runtime.dylib ;;
-    Linux) os=linux; lib=libpte_runtime.so ;;
+    Darwin) os=macos; lib=libpte_runtime.dylib; aoti_lib=libaoti_runtime.dylib ;;
+    Linux) os=linux; lib=libpte_runtime.so; aoti_lib=libaoti_runtime.so ;;
     *) echo "unsupported OS: $(uname -s)" >&2; exit 1 ;;
 esac
 case "$(uname -m)" in
@@ -64,11 +66,22 @@ git -C "$et_dir" submodule update --init --depth 1 --jobs 8 "${et_submodules[@]}
 generator=()
 command -v ninja >/dev/null && generator=(-G Ninja)
 
+# The torch that compiles AOTInductor packages (AOTI4onnx's) is the one libaoti_runtime must run them with
+aoti_python="$root/AOTI4onnx/.venv/bin/python"
+torch_dir="${AOTI_TORCH_DIR:-}"
+if [[ -z "$torch_dir" && -x "$aoti_python" ]]; then
+    torch_dir="$("$aoti_python" -E -s -c 'import os, torch; print(os.path.dirname(torch.__file__))' 2>/dev/null || true)"
+fi
+[[ -n "$torch_dir" ]] || echo "no torch in $aoti_python: libaoti_runtime is not built (run $root/setupEnvs.sh AOTI4onnx, or set AOTI_TORCH_DIR)" >&2
+
 cmake -S "$here" -B "$build_dir" ${generator[@]+"${generator[@]}"} \
     -DCMAKE_BUILD_TYPE=Release \
     -DPYTHON_EXECUTABLE="$python" \
-    -DEXECUTORCH_SOURCE_DIR="$et_dir"
-cmake --build "$build_dir" --target pte_runtime pte_run --parallel "$(getconf _NPROCESSORS_ONLN)"
+    -DEXECUTORCH_SOURCE_DIR="$et_dir" \
+    -DAOTI_TORCH_DIR="$torch_dir"
+targets=(pte_runtime pte_run)
+[[ -n "$torch_dir" ]] && targets+=(aoti_runtime)
+cmake --build "$build_dir" --target "${targets[@]}" --parallel "$(getconf _NPROCESSORS_ONLN)"
 
 mkdir -p "$dist"
 cp "$build_dir/$lib" "$dist/$lib"
@@ -79,3 +92,8 @@ if [[ "$os" == macos ]]; then
     install_name_tool -id "@rpath/$lib" "$dist/$lib"
 fi
 echo "$dist/$lib"
+if [[ -n "$torch_dir" ]]; then
+    cp "$build_dir/$aoti_lib" "$dist/$aoti_lib"
+    [[ "$os" == macos ]] && install_name_tool -id "@rpath/$aoti_lib" "$dist/$aoti_lib"
+    echo "$dist/$aoti_lib"
+fi

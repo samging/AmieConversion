@@ -9,7 +9,7 @@ CoreML `.mlpackage`.
                                         ▼
  model.onnx ──AOTI4onnx──▶ ExportedProgram .pt2 ──pt2Topte─────▶ model.pte + model.ptd ──▶ C++ runtime / Kotlin
      │                                    └────pt2ToMlmodel──▶ model.mlpackage (CoreML, macOS)
-     └──AOTI4onnx --format aoti──▶ AOTInductor .pt2 (libtorch only; not an input to anything here)
+     └──AOTI4onnx --format aoti──▶ AOTInductor .pt2 ──▶ libaoti_runtime (libtorch) / Kotlin
 ```
 
 ## At a glance
@@ -24,6 +24,8 @@ CoreML `.mlpackage`.
 | ExportedProgram `.pt2` | `.mlpackage` | `./convert.sh program.pt2 model.mlpackage` | pt2ToMlmodel |
 | PyTorch model | ExportedProgram `.pt2` | `torch.export.save(torch.export.export(model, example_inputs), "program.pt2")` | your own code |
 | `.pte` (+ `.ptd`) | outputs | `runtime/dist/<os>-<arch>/pte_run model.pte model.ptd`, or Kotlin | C++ runtime |
+| `.mlpackage` | outputs | Kotlin: `pipeline.loadCoreML(path)` | CoreML runtime (macOS) |
+| AOTInductor `.pt2` | outputs | Kotlin: `pipeline.loadAoti(path)` | AOTI runtime (libtorch) |
 
 Converting **out of** a `.pte`, `.mlpackage` or AOTInductor `.pt2` is not possible. Those are compiled
 formats with no graph left to convert. Keep the `.onnx` or the ExportedProgram as your source.
@@ -112,18 +114,29 @@ If no `.ptd` is given, the runtime loads `<name>.ptd` from next to the `.pte` wh
 
 ## The same conversions from Kotlin
 
-`ModelPipeline` (package `modelrt`) runs the same converters in the same environments. It also caches every
-result by content in `~/.cache/modelrt` (`MODELRT_CACHE_DIR`), so a second call starts no Python.
+`ModelPipeline` (package `modelrt`) uses the same converters in the same environments, as Python modules called
+through one worker per environment (`amieconv`), never as command lines. It digests a model first, and its rules
+choose every input's static shape and example (`Shapes`: batch, sequence, named dimensions); a model the rules rule out
+is refused before Python converts anything. Every result is cached by content in `~/.cache/modelrt`
+(`MODELRT_CACHE_DIR`), so a second call starts no Python.
 
-| From → to | Kotlin (`val pipeline = ModelPipeline()`) |
+| What | Kotlin (`val pipeline = ModelPipeline()`) |
 |---|---|
-| `.onnx` → ExportedProgram | `pipeline.programFromOnnx(onnx, inputShape)` |
-| `.onnx` → `.pte` + `.ptd` | `pipeline.pteFromOnnx(onnx, inputShape, backend)` |
-| `.onnx` → loaded model | `pipeline.loadOnnx(onnx, inputShape, backend)` |
+| what a file is | `pipeline.digest(path)`: format version, opsets, inputs and outputs, operators |
+| where it can go | `pipeline.plan(onnx, shapes)`: a `Route.Open` or `Route.Closed` (with the reasons) per `Target` |
+| `.onnx` → ExportedProgram | `pipeline.programFromOnnx(onnx, shapes)` |
+| `.onnx` → `.pte` + `.ptd` | `pipeline.pteFromOnnx(onnx, shapes, backend)` |
+| `.onnx` → loaded model | `pipeline.loadOnnx(onnx, shapes, backend)` |
 | ExportedProgram → `.pte` + `.ptd` | `pipeline.pteFromProgram(program, backend, externalWeights)` |
 | ExportedProgram → loaded model | `pipeline.loadProgram(program, backend)` |
-| `.onnx` → `.mlpackage` | `pipeline.coreMLFromOnnx(onnx, output, inputShape)` |
-| ExportedProgram → `.mlpackage` | `pipeline.coreMLFromProgram(program, output)` |
+| `.onnx` → `.mlpackage` | `pipeline.mlpackageFromOnnx(onnx, shapes)` (cached), `pipeline.coreMLFromOnnx(onnx, output)` |
+| `.onnx` → AOTInductor `.pt2` | `pipeline.aotiFromOnnx(onnx, shapes)` (cached) |
+| any compiled file → loaded model | `pipeline.load(path)`, `pipeline.loadCoreML(path)`, `pipeline.loadAoti(path)` |
+| ExportedProgram → `.mlpackage` | `pipeline.mlpackageFromProgram(program)` (cached), `pipeline.coreMLFromProgram(program, output)` |
+| written where you keep models | `pipeline.writePte(source, output, shapes, backend)`, `writeMlpackage`, `writeAoti`, `writeProgram`: the last step written to `output` and not cached (the ExportedProgram before it is) |
+| a conversion checked | `pipeline.verify(source, model, shapes)`: against ONNX Runtime (ONNX) or PyTorch (`.pt2`, TorchScript) |
+
+`inputShape` (a `LongArray`) is still taken for a single-input model: it pins the first input.
 
 For uncached conversions to paths you choose, use `Converters(layout)`: `onnxToProgram`, `programToPte` and
 `programToCoreML`.

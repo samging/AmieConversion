@@ -9,11 +9,13 @@ plugins {
 }
 
 group = "modelrt"
-version = "0.1.0"
+version = "0.3.0"
 
 repositories { mavenCentral() }
 
 dependencies {
+    // The reference conversions are checked against: ONNX models on ONNX Runtime
+    implementation("com.microsoft.onnxruntime:onnxruntime:1.31.1")
     testImplementation(kotlin("test"))
 }
 

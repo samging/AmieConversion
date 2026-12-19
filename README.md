@@ -1,7 +1,7 @@
-# Model conversion and ExecuTorch runtime
+# Model conversion and native runtimes
 
-Converts models to ExecuTorch with Python, runs them with a C++ runtime behind a C API, and exposes both to the
-JVM as a Kotlin library.
+Converts models to ExecuTorch, CoreML and AOTInductor with Python, runs all three with native runtimes behind C APIs,
+and exposes both to the JVM as a Kotlin library.
 
 **How to convert from one format to another: [CONVERSIONS.md](CONVERSIONS.md).** In short:
 
@@ -10,8 +10,9 @@ JVM as a Kotlin library.
 ```
 
 ```
-model.onnx ──AOTI4onnx──▶ program.pt2 ──pt2Topte────▶ model.pte + model.ptd ──▶ runtime/ (C++, C API) ──▶ kotlin/ (library)
-                          (ExportedProgram)  └─pt2ToMlmodel─▶ model.mlpackage (CoreML)
+model.onnx ──AOTI4onnx──▶ program.pt2 ──pt2Topte────▶ model.pte + model.ptd ──▶ libpte_runtime (ExecuTorch)  ─┐
+     │                    (ExportedProgram)  └─pt2ToMlmodel─▶ model.mlpackage ──▶ libpte_runtime (CoreML, macOS) ├─▶ kotlin/ (library)
+     └──AOTI4onnx --format aoti──▶ compiled.pt2 ─────────────────────────────▶ libaoti_runtime (libtorch)     ─┘
 ```
 
 | Part | What it is | Runs in |
@@ -19,13 +20,45 @@ model.onnx ──AOTI4onnx──▶ program.pt2 ──pt2Topte────▶ mo
 | `AOTI4onnx/` | ONNX → `torch.export` ExportedProgram (`--format aoti`: AOTInductor package) | `AOTI4onnx/.venv` |
 | `pt2Topte/` | ExportedProgram → ExecuTorch `.pte`, weights in a `.ptd` (XNNPACK or portable kernels) | `pt2Topte/.venv` |
 | `pt2ToMlmodel/` | ExportedProgram → CoreML `.mlpackage` (also `seqPipeline.sh`) | `pt2ToMlmodel/venv` |
-| `runtime/` | `libpte_runtime`: ExecuTorch 1.2 built from source, linked statically, behind the C API in `pte_runtime.h` | native |
-| `kotlin/` | The `modelrt` library: tensors and models on the C API, conversions, a content-addressed cache | JVM 22+ |
+| `runtime/` | `libpte_runtime`: ExecuTorch 1.2 built from source, linked statically, behind `pte_runtime.h`; on macOS also CoreML, behind `coreml_runtime.h`. `libaoti_runtime`: AOTInductor packages on libtorch, behind `aoti_runtime.h` | native |
+| `amieconv/` | AmieConversion's own Python: digests models, and calls the three converters **as libraries**, through one long-lived worker per environment (`worker.py`, JSON over stdin/stdout). The converters only convert; nothing here decides | each converter's env |
+| `kotlin/` | The `modelrt` library: digest, rules and plan, conversions, checks, tensors and models on the C API, a content-addressed cache | JVM 22+ |
 | `convert.sh` | Any supported from → to conversion, in one command, in the right environments | shell |
 | `testConverters.sh` | Each converter's pytest suite with line coverage (fails below 50%) | each converter's env |
 
 The ExportedProgram is the format the converters share. Every converter is Python, in its own uv environment;
 torch is pinned to 2.11.0 in all three so a program written by one loads in the others.
+
+## Digest, plan, convert, check
+
+The JVM never builds a command line for a converter. Every model goes through the same four steps:
+
+```
+digest   amieconv.digest: the format and its version (ONNX IR, opsets), inputs and outputs with their dtypes and open
+         dimensions, operators, weight types, which integer inputs index a table (token ids and its vocabulary size)
+plan     modelrt.plan.Rules: for each target (.pt2, .pte, .mlpackage, AOTI) a Route.Open with its steps or a
+         Route.Closed with the reasons: custom operator domains, an opset the converter's onnx doesn't know, operators
+         whose shapes depend on values, string inputs, a runtime missing here, a conversion that failed before.
+         Every input is given a static shape (batch 1, a token input's sequence, a named dimension's size) and an
+         example (token ids inside the vocabulary, a mask of ones, ...); float16 is promoted to float32
+convert  amieconv.export / amieconv.lower, called as functions in the converter's worker with the plan's inputs;
+         each step cached by content; a converter's refusal is remembered and closes that route until something changes
+check    modelrt.verify: the converted model and its source (ONNX on ONNX Runtime, a .pt2 or TorchScript in PyTorch)
+         get the same inputs, and every output must agree within the rules' tolerance (relative to the output's
+         scale where the source or the runtime computes in float16)
+```
+
+The caller decides with a `when`:
+
+```kotlin
+val plan = pipeline.plan(onnx, Shapes(sequence = 128))
+when (val route = plan.route(Target.PTE)) {
+    is Route.Open -> pipeline.loadPte(pipeline.pteFromOnnx(onnx, plan.shapes)).use { model ->
+        check(pipeline.verify(onnx, model, plan.shapes).passed)
+    }
+    is Route.Closed -> println("not on ExecuTorch: ${route.reasons}")
+}
+```
 
 ## Set up
 
@@ -37,7 +70,9 @@ cd kotlin && ./gradlew test   # end-to-end tests: converters, runtime, CoreML (J
 ```
 
 The repository holds only sources. `runtime/build.sh` downloads ExecuTorch into `runtime/third_party/` and writes
-`runtime/dist/<os>-<arch>/libpte_runtime.{dylib,so}` and `pte_run`, a smoke test of the C API:
+`runtime/dist/<os>-<arch>/libpte_runtime.{dylib,so}` (with CoreML on macOS), `libaoti_runtime.{dylib,so}` (when
+AOTI4onnx's environment has torch; it links that libtorch, from where it is, so it is not bundled in the jar) and
+`pte_run`, a smoke test of the C API:
 `runtime/dist/macos-aarch64/pte_run model.pte model.ptd`. All three folders are ignored by git; rebuild them on
 each machine. The Gradle build bundles the library into the jar when `runtime/dist` exists.
 ExecuTorch's version (`ET_VERSION` in `runtime/build.sh`) must match `executorch` in `pt2Topte/requirements.txt`.
@@ -48,13 +83,13 @@ There is no command line on the JVM side: the Kotlin module is a library for oth
 in the local Maven repository and depend on it:
 
 ```sh
-cd kotlin && ./gradlew publishToMavenLocal      # modelrt:modelrt:0.1.0, with the native library bundled
+cd kotlin && ./gradlew publishToMavenLocal      # modelrt:modelrt:0.2.0, with libpte_runtime bundled
 ```
 
 ```kotlin
 // build.gradle.kts of the calling project
 repositories { mavenLocal() }
-dependencies { implementation("modelrt:modelrt:0.1.0") }
+dependencies { implementation("modelrt:modelrt:0.3.0") }
 ```
 
 ```kotlin
@@ -64,7 +99,7 @@ import modelrt.runtime.Tensor
 val pipeline = ModelPipeline()   // finds the converters (modelrt.root / MODELRT_ROOT / working directory / ~/.local/share/modelrt/addOn)
 
 // ONNX -> ExportedProgram -> .pte + .ptd, each step converted once and cached in ~/.cache/modelrt (MODELRT_CACHE_DIR)
-pipeline.loadOnnx(Path.of("model.onnx"), inputShape = longArrayOf(1, 3, 224, 224)).use { model ->
+pipeline.loadOnnx(Path.of("model.onnx"), Shapes(dims = mapOf("height" to 224, "width" to 224))).use { model ->
     println(model.signature())                     // inputs / outputs: dtype and shape
     Tensor.full(0.5f, 1, 3, 224, 224).use { x ->
         model.forward(x).forEach { y -> println(y.toFloatArray().take(5)); y.close() }
@@ -74,32 +109,60 @@ pipeline.loadOnnx(Path.of("model.onnx"), inputShape = longArrayOf(1, 3, 224, 224
 pipeline.loadProgram(Path.of("program.pt2"))           // from an ExportedProgram
 pipeline.loadPte(Path.of("model.pte"), listOf(Path.of("model.ptd")))   // a .pte you already have
 pipeline.coreMLFromOnnx(Path.of("model.onnx"), Path.of("model.mlpackage"))
+
+// CoreML (macOS) and AOTInductor, converted (cached) and run on their own runtimes
+pipeline.loadCoreML(pipeline.mlpackageFromOnnx(Path.of("model.onnx"), longArrayOf(1, 3, 224, 224)))
+pipeline.loadAoti(pipeline.aotiFromOnnx(Path.of("model.onnx"), longArrayOf(1, 3, 224, 224)))
+
+// Any compiled file on the runtime of its kind: .pte, .mlpackage / .mlmodel / .mlmodelc, an AOTInductor .pt2
+pipeline.load(path).use { model: RuntimeModel -> println("${model.runtime}: ${model.inputs} -> ${model.outputs}") }
 ```
+
+Every loaded model is a `RuntimeModel`: `runtime` ("executorch", "coreml", "aoti"), `inputs` and `outputs` (name,
+dtype, shape), `forward(vararg tensors)`. `ModelKind.of(path)` says what a file is, and tells an AOTInductor `.pt2`
+from an ExportedProgram by its content.
 
 | Package | Public API |
 |---|---|
-| `modelrt` | `ModelPipeline`: conversions (cached) and loading, in one object |
-| `modelrt.runtime` | `ExecuTorchRuntime` (the engine only), `Model`, `Tensor`, `DType`, `MethodSignature`, `NativeRuntimeException` |
-| `modelrt.convert` | `Converters` (uncached), `ConversionCache`, `ConverterLayout`, `PythonEnv`, `PteBackend`, `ExportDType`, `ConversionException` |
+| `modelrt` | `ModelPipeline`: digest, plan, conversions (cached), loading and checks, in one object; `ModelKind` |
+| `modelrt.digest` | `ModelDigest`, `TensorDigest`, `Dim` |
+| `modelrt.plan` | `Rules`, `ModelPlan`, `Route`, `Target`, `Shapes`, `InputPlan`, `Fill`, `Tolerance` |
+| `modelrt.verify` | `Verifier`, `Verification`, `OnnxReference` (ONNX Runtime), `TorchReference` (PyTorch, in the worker) |
+| `modelrt.python` | `PythonWorker`, `PythonCallException` (the Python type, message and traceback of what a converter raised) |
+| `modelrt.runtime` | `RuntimeModel`, `TensorSpec`; `ExecuTorchRuntime` and `Model`; `CoreMLRuntime`, `CoreMLModel` and `ComputeUnits`; `AotiRuntime` and `AotiModel`; `Tensor`, `DType`, `MethodSignature`, `NativeRuntimeException` |
+| `modelrt.convert` | `Converters` (uncached worker calls), `ConversionCache`, `ConverterLayout`, `PythonEnv`, `PteBackend`, `ExportDType`, `ConversionException` |
 
 The module is compiled in Kotlin's explicit API mode, so every public declaration is marked `public` on purpose.
 
-- **Isolation.** Each conversion runs `<converter>/<venv>/bin/python -E -s` from the converter's directory, with
-  `PYTHON*` and conda variables removed and the venv's `bin/` first on `PATH` (executorch calls its `flatc` there).
-- **Cache.** An entry's key covers the source file's content, the options, and the converter's sources and
-  `requirements.txt` (tests excluded). Entries are built in a temporary directory and renamed into place, so
+- **Workers.** Each environment has one worker, `<converter>/<venv>/bin/python -E -s amieconv/worker.py`, started on
+  the first call and kept: it imports the converter's modules and runs `module.function(**kwargs)` per JSON request,
+  one at a time. What libraries print goes to its stderr (the last lines come with an error). A call that outlives
+  its timeout stops the worker; the next call starts another. `PYTHON*` and conda variables are removed and the
+  venv's `bin/` is first on `PATH` (executorch calls its `flatc` there).
+- **Names.** A `.pte` has no input names; the conversion writes them beside it as `<name>.meta.json` (and into an
+  AOTI package as `model_meta.json`), and the runtime reads them back.
+- **Cache.** An entry's key covers the source file's content, the options (the plan's inputs), and the sources and
+  `requirements.txt` (tests excluded) of the converter and of `amieconv`. Digests are cached the same way. Entries are built in a temporary directory and renamed into place, so
   concurrent processes are safe.
 - **Threads.** One model can be used from several threads. Calls on one model run one at a time, because an
   ExecuTorch method reuses its memory. Load one model per thread for parallel runs.
 - **Native access.** Run the JVM with `--enable-native-access=ALL-UNNAMED`. The jar's manifest and the Gradle test
   task already set it.
 - **Runtime library.** Found at `-Dmodelrt.runtime.lib` / `MODELRT_RUNTIME_LIB`, else the copy bundled in the jar,
-  else `runtime/dist/<os>-<arch>/` under the converters' root.
+  else `runtime/dist/<os>-<arch>/` under the converters' root. CoreML is in the same library. The AOTI library is found
+  at `-Dmodelrt.aoti.lib` / `MODELRT_AOTI_LIB`, else `runtime/dist/<os>-<arch>/`; it is never bundled.
+- **CoreML.** Inputs and outputs are the model's features, in sorted name order; `run(mapOf(name to tensor))` takes
+  them by name. An `.mlpackage` is compiled on load into a temporary `.mlmodelc`, deleted on `close`. A float16 output
+  comes back as float32. `ComputeUnits` picks CPU, GPU or the Neural Engine.
+- **AOTI.** The inputs and outputs (names, dtypes, shapes) are the ones the conversion stores in the package's
+  `model_meta.json`; an input of another shape is refused before the call.
 
 ## Runtime C API
 
 `runtime/include/pte_runtime.h`: `pte_model_load`, `pte_model_run`, `pte_outputs_get`, `pte_last_error` and the
-rest. These are the only symbols `libpte_runtime` exports. ExecuTorch, XNNPACK and flatbuffers stay hidden, so they
+rest. `runtime/include/coreml_runtime.h` (macOS): `coreml_model_load`, `coreml_model_run`, … in the same library.
+These are the only symbols `libpte_runtime` exports. `runtime/include/aoti_runtime.h`: `aotirt_model_load`,
+`aotirt_model_run`, … are the only ones `libaoti_runtime` exports. ExecuTorch, XNNPACK and flatbuffers stay hidden, so they
 can't clash with other native libraries in the same process. Any language with a C FFI can call it; the Kotlin
 library does so through `java.lang.foreign`. `cmake --install runtime/build --prefix <dir>` installs the library,
 the header and `pte_run`.

@@ -1,0 +1,190 @@
+package modelrt.plan
+
+import modelrt.ModelKind
+import modelrt.convert.ExportDType
+import modelrt.digest.Dim
+import modelrt.digest.ModelDigest
+import modelrt.digest.TensorDigest
+import modelrt.runtime.DType
+import modelrt.runtime.Tensor
+import kotlin.math.sin
+
+/** Where a model can be converted to and run */
+public enum class Target(public val label: String, public val runtime: String?) {
+    /** An ExportedProgram: the step the others are made from; no runtime runs it */
+    PROGRAM("an ExportedProgram (.pt2)", null),
+    PTE("ExecuTorch (.pte + .ptd)", "executorch"),
+    COREML("CoreML (.mlpackage)", "coreml"),
+    AOTI("an AOTInductor package (.pt2)", "aoti");
+
+    override fun toString(): String = label
+}
+
+/**
+ * The sizes open dimensions are given when a model is converted to static shapes. An input named in [inputs] takes
+ * that shape whole; else a dimension named in [dims] takes its size; else the rules choose: [batch] for the first
+ * dimension, [sequence] for the dimensions of token inputs (and every input sharing their names), 224 for the height
+ * and width of an image (a float input of rank 4), 1 for the rest.
+ */
+public data class Shapes(
+    val batch: Long = 1,
+    val sequence: Long = 128,
+    val dims: Map<String, Long> = emptyMap(),
+    val inputs: Map<String, List<Long>> = emptyMap(),
+    /** The shape of the first input, as `--input-shape` was: kept for single-input models */
+    val first: List<Long>? = null,
+) {
+    init {
+        require(batch > 0 && sequence > 0) { "batch and sequence must be above 0" }
+        (dims.values + inputs.values.flatten() + first.orEmpty()).forEach { require(it > 0) { "sizes must be above 0, got $it" } }
+    }
+
+    /** A key part for the cache: what these shapes decide */
+    internal fun key(): String = "b=$batch;s=$sequence;d=${dims.toSortedMap()};i=${inputs.toSortedMap()};f=$first"
+
+    public companion object {
+        /** The shape of the one input of a model, or the rules' choice when null */
+        public fun of(inputShape: LongArray?): Shapes = Shapes(first = inputShape?.toList())
+    }
+}
+
+/** How an example input of a conversion and a check is filled */
+public enum class Fill { PATTERN, IDS, ONES, ZEROS, RANGE }
+
+/** One input as a conversion takes it: its static [shape], the [dtype] it is exported with and how it is filled */
+public data class InputPlan(val name: String, val dtype: String, val shape: List<Long>, val fill: Fill, val high: Long?) {
+    internal fun toJson(): Map<String, Any?> = mapOf("name" to name, "dtype" to dtype, "shape" to shape, "fill" to fill, "high" to high)
+
+    /** This input's example as a runtime tensor, made as the converter makes it; [type] overrides the dtype */
+    public fun sample(type: DType? = null): Tensor {
+        val count = shape.fold(1L) { a, b -> a * b }.toInt()
+        val dims = shape.toLongArray()
+        val t = type ?: TensorDigest.DTYPES[dtype] ?: DType.FLOAT32
+        return when (t) {
+            DType.FLOAT32 -> Tensor.of(FloatArray(count) { i ->
+                when (fill) { Fill.ONES -> 1f; Fill.ZEROS -> 0f; else -> (sin(i * 0.37) * 0.5).toFloat() }
+            }, *dims)
+            DType.INT64 -> Tensor.of(LongArray(count) { i -> ints(i, count) }, *dims)
+            DType.INT32 -> Tensor.of(IntArray(count) { i -> ints(i, count).toInt() }, *dims)
+            else -> throw IllegalArgumentException("$name: no example of $t is made")
+        }
+    }
+
+    private fun ints(i: Int, count: Int): Long = when (fill) {
+        Fill.ONES -> 1
+        Fill.ZEROS -> 0
+        Fill.RANGE -> (i % (shape.lastOrNull() ?: count.toLong()).toInt()).toLong()
+        Fill.IDS -> (i.toLong() * 31 + 5) % (maxOf(high ?: 2, 2) - 1) + 1
+        Fill.PATTERN -> (i % 2).toLong()
+    }
+}
+
+/** How close a converted model must answer to its source: |a - b| <= atol (· max|b| when [scaled]) + rtol · |b| */
+public data class Tolerance(val atol: Double, val rtol: Double, val scaled: Boolean, val why: String) {
+    override fun toString(): String = "${if (scaled) "${atol}·max|x|" else "$atol"} + $rtol·|x| ($why)"
+}
+
+/**
+ * The rules: what a digest says a model can be converted to, with which inputs, and how close it must answer. They
+ * belong to AmieConversion, not to a converter: AOTI4onnx converts what it is given, these decide what that is.
+ */
+public object Rules {
+    /** Element types the converters take as inputs and give as outputs */
+    public val TENSOR_TYPES: Set<String> = setOf("float32", "float16", "bfloat16", "float64", "int64", "int32", "bool")
+
+    /** ONNX domains AOTI4onnx has operators for */
+    public val ONNX_DOMAINS: Set<String> = setOf("ai.onnx", "")
+
+    /** The oldest ONNX operator set onnx2pytorch reads */
+    public const val MIN_OPSET: Int = 7
+
+    /** What converts to [target] from a model of [kind] */
+    public fun sources(target: Target): Set<ModelKind> = when (target) {
+        Target.PROGRAM -> setOf(ModelKind.ONNX)
+        Target.PTE -> setOf(ModelKind.ONNX, ModelKind.PROGRAM)
+        Target.COREML -> setOf(ModelKind.ONNX, ModelKind.PROGRAM)
+        Target.AOTI -> setOf(ModelKind.ONNX)
+    }
+
+    /** Why [digest] can't be converted to [target], each reason a sentence; empty when it can */
+    public fun problems(digest: ModelDigest, target: Target): List<String> = buildList {
+        if (digest.kind !in sources(target)) {
+            add("${digest.kind} is not converted to ${target.label}; that is made from ${sources(target).joinToString(" or ")}")
+            return@buildList
+        }
+        if (digest.kind == ModelKind.ONNX) {
+            val domains = digest.opsets.keys - ONNX_DOMAINS
+            if (domains.isNotEmpty()) add("it uses operators of ${domains.joinToString()}, which AOTI4onnx has no handlers for")
+            val opset = digest.opset
+            if (opset != null && opset < MIN_OPSET) add("its ONNX operator set $opset is older than $MIN_OPSET")
+            if (opset != null && digest.converterOpset != null && opset > digest.converterOpset) {
+                add("its ONNX operator set $opset is newer than the converter's onnx knows (${digest.converterOpset})")
+            }
+        }
+        if (digest.dataDependent.isNotEmpty()) add("${digest.dataDependent.joinToString()} give shapes that depend on the values, which torch.export can't trace")
+        digest.inputs.filter { it.dtype !in TENSOR_TYPES }.forEach { add("its input ${it.name} is ${it.dtype}") }
+        digest.outputs.filter { it.dtype !in TENSOR_TYPES && it.dtype != "unknown" }.forEach { add("its output ${it.name} is ${it.dtype}") }
+        if (digest.inputs.isEmpty()) add("it declares no inputs")
+        if (target == Target.COREML && !System.getProperty("os.name").lowercase().contains("mac")) add("CoreML runs on macOS only")
+    }
+
+    /** The inputs a conversion of [digest] takes with [shapes], every open dimension given a size; [dtype] is what floats are exported as */
+    public fun inputs(digest: ModelDigest, shapes: Shapes = Shapes(), dtype: ExportDType = ExportDType.FLOAT32): List<InputPlan> {
+        val tokens = digest.inputs.filter { it.dtype in INTS }
+        // Names of the dimensions token inputs have past the first: a sequence, wherever else they appear
+        val sequenceDims = tokens.flatMap { t -> t.shape.orEmpty().drop(1).filterIsInstance<Dim.Open>().map { it.name } }.toSet()
+        return digest.inputs.mapIndexed { index, input ->
+            val shape = shapes.inputs[input.name] ?: shapes.first?.takeIf { index == 0 } ?: sizes(input, shapes, sequenceDims)
+            input.shape?.let { declared ->
+                require(declared.size == shape.size) { "${input.name} has rank ${declared.size}, the shape given for it $shape" }
+                declared.zip(shape).forEach { (d, s) ->
+                    require(d !is Dim.Fixed || d.size == s) { "${input.name} is fixed at ${input.shape}, the shape given for it $shape" }
+                }
+            }
+            val exported = when (input.dtype) {
+                "float16", "bfloat16", "float32", "float64" -> if (dtype == ExportDType.FLOAT32) "float32" else dtype.cliName
+                else -> input.dtype
+            }
+            InputPlan(input.name, exported, shape, fillOf(input, digest), digest.indexBounds[input.name] ?: if (input.dtype in INTS) 2 else null)
+        }
+    }
+
+    private fun sizes(input: TensorDigest, shapes: Shapes, sequenceDims: Set<String>): List<Long> {
+        val declared = input.shape ?: throw IllegalArgumentException("${input.name} declares no shape; give it one (Shapes.inputs)")
+        val image = input.dtype !in INTS && declared.size == 4
+        return declared.mapIndexed { i, d ->
+            when (d) {
+                is Dim.Fixed -> d.size
+                is Dim.Open -> shapes.dims[d.name] ?: when {
+                    i == 0 -> shapes.batch
+                    d.name in sequenceDims || input.dtype in INTS -> shapes.sequence
+                    image && i >= 2 -> 224
+                    else -> 1
+                }
+            }
+        }
+    }
+
+    private fun fillOf(input: TensorDigest, digest: ModelDigest): Fill {
+        val name = input.name.lowercase()
+        return when {
+            input.dtype == "bool" -> Fill.ONES
+            input.dtype !in INTS -> Fill.PATTERN
+            "mask" in name -> Fill.ONES
+            "token_type" in name || "segment" in name -> Fill.ZEROS
+            "position" in name -> Fill.RANGE
+            input.name in digest.indexBounds || "ids" in name -> Fill.IDS
+            else -> Fill.PATTERN
+        }
+    }
+
+    /** How close [runtime]'s answer to a conversion of [digest], exported as [dtype], must be to the source's */
+    public fun tolerance(digest: ModelDigest, runtime: String, dtype: ExportDType = ExportDType.FLOAT32): Tolerance = when {
+        runtime == "coreml" -> Tolerance(2e-2, 5e-2, true, "CoreML computes in float16")
+        digest.halfPrecision -> Tolerance(2e-2, 5e-2, true, "the source computes in float16, the conversion in ${dtype.cliName}")
+        dtype != ExportDType.FLOAT32 -> Tolerance(2e-2, 5e-2, true, "converted to ${dtype.cliName}")
+        else -> Tolerance(1e-4, 1e-3, false, "float32 on both sides")
+    }
+
+    private val INTS = setOf("int64", "int32")
+}

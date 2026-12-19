@@ -50,7 +50,7 @@ public class ExecuTorchRuntime private constructor(private val native: NativeRun
             ) as MemorySegment
         }
         if (handle == MemorySegment.NULL) native.fail()
-        return Model(native, handle, pte)
+        return Model(native, handle, pte, ModelMeta.beside(pte))
     }
 
     public companion object {
@@ -70,45 +70,10 @@ public class ExecuTorchRuntime private constructor(private val native: NativeRun
          */
         public fun default(searchRoot: Path? = null): ExecuTorchRuntime = load(resolveLibrary(searchRoot))
 
-        internal fun platform(): String {
-            val os = System.getProperty("os.name").lowercase()
-            val arch = System.getProperty("os.arch").lowercase()
-            val osName = when {
-                "mac" in os -> "macos"
-                "linux" in os -> "linux"
-                else -> throw NativeRuntimeException("unsupported OS: $os")
-            }
-            val archName = when (arch) {
-                "aarch64", "arm64" -> "aarch64"
-                "amd64", "x86_64" -> "x86_64"
-                else -> throw NativeRuntimeException("unsupported architecture: $arch")
-            }
-            return "$osName-$archName"
-        }
+        internal fun platform(): String = NativeLibrary.platform()
 
-        private fun resolveLibrary(searchRoot: Path?): Path {
-            System.getProperty("modelrt.runtime.lib")?.let { return Path.of(it) }
-            System.getenv("MODELRT_RUNTIME_LIB")?.let { return Path.of(it) }
-
-            val name = System.mapLibraryName("pte_runtime")
-            val resource = "/native/${platform()}/$name"
-            ExecuTorchRuntime::class.java.getResourceAsStream(resource)?.use { stream ->
-                val dir = Files.createTempDirectory("pte_runtime")
-                val file = dir.resolve(name)
-                Files.copy(stream, file, StandardCopyOption.REPLACE_EXISTING)
-                file.toFile().deleteOnExit()
-                dir.toFile().deleteOnExit()
-                return file
-            }
-
-            val built = searchRoot?.resolve("runtime/dist/${platform()}/$name")
-            if (built != null && Files.isRegularFile(built)) return built
-            throw NativeRuntimeException(
-                "no runtime library: not bundled at $resource" +
-                    (built?.let { ", none at $it" } ?: "") +
-                    "; build it with runtime/build.sh or set -Dmodelrt.runtime.lib=<path>",
-            )
-        }
+        private fun resolveLibrary(searchRoot: Path?): Path =
+            NativeLibrary.resolve("pte_runtime", "modelrt.runtime.lib", "MODELRT_RUNTIME_LIB", bundled = true, searchRoot)
     }
 }
 
@@ -119,8 +84,10 @@ public class ExecuTorchRuntime private constructor(private val native: NativeRun
 public class Model internal constructor(
     private val native: NativeRuntime,
     private var handle: MemorySegment?,
-    public val source: Path,
-) : AutoCloseable {
+    override val source: Path,
+    private val meta: ModelMeta? = null,
+) : RuntimeModel {
+    override val runtime: String get() = "executorch"
     private val lock = ReentrantReadWriteLock()
     private val signatures = ConcurrentHashMap<String, MethodSignature>()
 
@@ -149,8 +116,23 @@ public class Model internal constructor(
         }
     }
 
+    /**
+     * The inputs of `forward`, named as the conversion recorded them beside the .pte (`<name>.meta.json`), else
+     * `input`, or `input_0`, `input_1`, … when there are several (a .pte has no names of its own).
+     */
+    override val inputs: List<TensorSpec> get() = specs(signature().inputs, "input", meta?.inputs)
+
+    /** The outputs of `forward`, named the same way: `output`, or `output_0`, `output_1`, … */
+    override val outputs: List<TensorSpec> get() = specs(signature().outputs, "output", meta?.outputs)
+
+    private fun specs(values: List<ValueSpec>, kind: String, named: List<TensorSpec>?): List<TensorSpec> =
+        values.mapIndexed { i, v ->
+            val name = named?.takeIf { it.size == values.size }?.get(i)?.name ?: if (values.size == 1) kind else "${kind}_$i"
+            TensorSpec(name, v.dtype, v.shape)
+        }
+
     /** Runs `forward`. The caller closes the returned tensors. */
-    public fun forward(vararg inputs: Tensor): List<Tensor> = run("forward", inputs.toList())
+    override fun forward(vararg inputs: Tensor): List<Tensor> = run("forward", inputs.toList())
 
     /**
      * Runs [method] on [inputs], which are read in place. The outputs are copies the caller owns and closes.

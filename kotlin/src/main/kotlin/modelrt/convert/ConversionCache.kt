@@ -50,6 +50,27 @@ public class ConversionCache(public val directory: Path) {
         }
     }
 
+    /**
+     * Why the conversion of [key] failed when it was last tried, null when it didn't. A failure is kept until the
+     * model, the options or a converter change (they make another key) or it is [forgetFailure]d.
+     */
+    public fun failure(key: String): String? = failureFile(key).takeIf { Files.isRegularFile(it) }?.let { Files.readString(it) }
+
+    public fun recordFailure(key: String, reason: String) {
+        Files.createDirectories(failureFile(key).parent)
+        Files.writeString(failureFile(key), reason)
+    }
+
+    public fun forgetFailure(key: String): Boolean = Files.deleteIfExists(failureFile(key))
+
+    private fun failureFile(key: String): Path = directory.resolve("failures").resolve("$key.txt")
+
+    /** The text kept in [key]'s entry as [name], made by [build] on a miss (a digest, a small answer of Python). */
+    public fun text(key: String, name: String, build: () -> String): String {
+        val (dir, _) = entry(key) { staging -> Files.writeString(staging.resolve(name), build()) }
+        return Files.readString(dir.resolve(name))
+    }
+
     /** SHA-256 of [file], plus its `<name>.data` companion (ONNX external data) when there is one. */
     public fun contentHash(file: Path): String {
         val companion = file.resolveSibling("${file.name}.data").takeIf { it.isRegularFile() }
