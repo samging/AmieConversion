@@ -31,9 +31,12 @@ public class ModelPlan internal constructor(
     /** The inputs every conversion of it takes; null when none can be chosen ([inputsProblem] says why) */
     public val inputs: List<InputPlan>?,
     public val inputsProblem: String?,
-    private val routes: Map<Target, Route>,
+    private val decide: (Target) -> Route,
 ) {
-    public fun route(target: Target): Route = routes.getValue(target)
+    private val routes = java.util.concurrent.ConcurrentHashMap<Target, Route>()
+
+    /** The route to [target], decided the first time it is asked: a runtime is looked for only for a target asked about */
+    public fun route(target: Target): Route = routes.computeIfAbsent(target, decide)
 
     /** The first of [preferred] it can go to, null when none */
     public fun best(vararg preferred: Target): Route.Open? = preferred.firstNotNullOfOrNull { route(it) as? Route.Open }

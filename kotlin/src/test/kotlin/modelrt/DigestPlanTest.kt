@@ -72,6 +72,27 @@ class DigestPlanTest {
     }
 
     @Test
+    fun `weights rewritten by a fine-tune convert again, the same weights do not`() {
+        val onnx = Fixtures.model(layout, "text_encoder", "tuned.onnx", mapOf("external" to true, "half" to false))
+        val data = onnx.resolveSibling("tuned.onnx_data")
+        val first = pipeline.programFromOnnx(onnx, Shapes(sequence = 8))
+        var before = pipeline.conversionsRun
+        // Touched, the same bytes: found
+        java.nio.file.Files.setLastModifiedTime(data, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 60_000))
+        assertEquals(first, pipeline.programFromOnnx(onnx, Shapes(sequence = 8)))
+        assertEquals(before, pipeline.conversionsRun)
+        // Fine-tuned: other weights in the external file, the model file untouched
+        val bytes = java.nio.file.Files.readAllBytes(data)
+        val floats = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until bytes.size / 4) floats.putFloat(i * 4, floats.getFloat(i * 4) * 0.5f)
+        java.nio.file.Files.write(data, bytes)
+        before = pipeline.conversionsRun
+        val tuned = pipeline.programFromOnnx(onnx, Shapes(sequence = 8))
+        assertEquals(before + 1, pipeline.conversionsRun, "the weights changed: converted again")
+        assertTrue(tuned != first)
+    }
+
+    @Test
     fun `the rules give every input a shape and an example`() {
         val d = pipeline.digest(text)
         val (ids, mask) = Rules.inputs(d, Shapes(sequence = 16))

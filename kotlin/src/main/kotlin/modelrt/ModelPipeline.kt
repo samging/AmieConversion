@@ -106,7 +106,7 @@ public class ModelPipeline(
         } catch (e: IllegalArgumentException) {
             null to e.message
         }
-        val routes = Target.entries.associateWith { target ->
+        val routeOf = { target: Target ->
             val reasons = Rules.problems(digest, target).toMutableList()
             if (reasons.isEmpty() && digest.kind == ModelKind.ONNX && inputs == null) reasons += "no inputs can be chosen: $inputsProblem"
             if (reasons.isEmpty()) {
@@ -120,7 +120,7 @@ public class ModelPipeline(
             if (reasons.isEmpty()) cache.failure(routeKey(target, source, inputs, dtype, backend))?.let { reasons += "it failed to convert before: $it" }
             if (reasons.isEmpty()) Route.Open(target, steps(digest.kind, target, backend)) else Route.Closed(target, reasons)
         }
-        return ModelPlan(digest, shapes, inputs, inputsProblem, routes)
+        return ModelPlan(digest, shapes, inputs, inputsProblem, routeOf)
     }
 
     private fun steps(kind: ModelKind, target: Target, backend: PteBackend): List<String> = buildList {
@@ -143,7 +143,7 @@ public class ModelPipeline(
     public fun programFromOnnx(onnx: Path, shapes: Shapes = Shapes(), dtype: ExportDType = ExportDType.FLOAT32): Path {
         val inputs = inputsOf(onnx, Target.PROGRAM, shapes, dtype)
         val key = ConversionCache.key(
-            "onnx->program", cache.contentHash(onnx), inputsKey(inputs), "dtype=${dtype.cliName}",
+            "onnx->program", sourceHash(onnx), inputsKey(inputs), "dtype=${dtype.cliName}",
             cache.sourcesHash(layout.onnxConverter), cache.sourcesHash(layout.library),
         )
         return remembering(routeKey(Target.PROGRAM, onnx, inputs, dtype, null)) {
@@ -186,7 +186,7 @@ public class ModelPipeline(
     public fun aotiFromOnnx(onnx: Path, shapes: Shapes = Shapes(), dtype: ExportDType = ExportDType.FLOAT32): Path {
         val inputs = inputsOf(onnx, Target.AOTI, shapes, dtype)
         val key = ConversionCache.key(
-            "onnx->aoti", cache.contentHash(onnx), inputsKey(inputs), "dtype=${dtype.cliName}",
+            "onnx->aoti", sourceHash(onnx), inputsKey(inputs), "dtype=${dtype.cliName}",
             cache.sourcesHash(layout.onnxConverter), cache.sourcesHash(layout.library),
         )
         return remembering(routeKey(Target.AOTI, onnx, inputs, dtype, null)) {
@@ -388,9 +388,22 @@ public class ModelPipeline(
 
     private fun routeKey(target: Target, source: Path, inputs: List<InputPlan>?, dtype: ExportDType?, backend: PteBackend?): String =
         ConversionCache.key(
-            "route", target.name, cache.contentHash(source), inputs?.let(::inputsKey) ?: "-", dtype?.cliName ?: "-", backend?.cliName ?: "-",
+            "route", target.name, sourceHash(source), inputs?.let(::inputsKey) ?: "-", dtype?.cliName ?: "-", backend?.cliName ?: "-",
             cache.sourcesHash(layout.onnxConverter), cache.sourcesHash(layout.pteConverter), cache.sourcesHash(layout.library),
         )
+
+    /**
+     * The content of [source] as a conversion reads it: for ONNX the model and every file its weights are kept in
+     * (external data under any name), so a fine-tune that rewrites only the weights is another source. Each file's
+     * hash is remembered by its path, size and time, so an unchanged file is not read again.
+     */
+    private fun sourceHash(source: Path): String {
+        val own = cache.contentHash(source)
+        if (ModelKind.of(source) != ModelKind.ONNX) return own
+        val external = digest(source).externalFiles.map { source.resolveSibling(it) }.filter { Files.isRegularFile(it) }
+            .filter { it.fileName.toString() != "${source.fileName}.data" } // already in contentHash
+        return if (external.isEmpty()) own else ConversionCache.key(own, *external.map { "${it.fileName}=${cache.contentHash(it)}" }.toTypedArray())
+    }
 
     private fun inputsKey(inputs: List<InputPlan>): String = inputs.joinToString(";") { "${it.name}:${it.dtype}:${it.shape}:${it.fill}:${it.high}" }
 

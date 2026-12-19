@@ -104,16 +104,7 @@ internal open class NativeLibrary(val libraryPath: Path, private val errorFuncti
             System.getProperty(property)?.let { return Path.of(it) }
             System.getenv(variable)?.let { return Path.of(it) }
             val name = System.mapLibraryName(baseName)
-            if (bundled) {
-                NativeLibrary::class.java.getResourceAsStream("/native/${platform()}/$name")?.use { stream ->
-                    val dir = Files.createTempDirectory(baseName)
-                    val file = dir.resolve(name)
-                    Files.copy(stream, file, StandardCopyOption.REPLACE_EXISTING)
-                    file.toFile().deleteOnExit()
-                    dir.toFile().deleteOnExit()
-                    return file
-                }
-            }
+            if (bundled) extracted(name)?.let { return it }
             val built = searchRoot?.resolve("runtime/dist/${platform()}/$name")
             if (built != null && Files.isRegularFile(built)) return built
             throw NativeRuntimeException(
@@ -122,6 +113,29 @@ internal open class NativeLibrary(val libraryPath: Path, private val errorFuncti
                     "; build it with runtime/build.sh or set -D$property=<path>",
             )
         }
+
+        private val extractedLibraries = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<Path>>()
+
+        /**
+         * The library bundled as [name], written once per content to `<cache>/native/<sha256>/` (`MODELRT_CACHE_DIR`,
+         * else `~/.cache/modelrt`) and kept: a later process loads the same file, with nothing copied and the file
+         * already known to the system's loader, and a rebuilt library (another content) gets a folder of its own. One
+         * path per process, so ExecuTorch and CoreML load the one copy. Null when it isn't bundled
+         */
+        private fun extracted(name: String): Path? = extractedLibraries.computeIfAbsent(name) {
+            val resource = "/native/${platform()}/$name"
+            val bytes = NativeLibrary::class.java.getResourceAsStream(resource)?.use { it.readAllBytes() } ?: return@computeIfAbsent java.util.Optional.empty()
+            val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
+            val root = System.getenv("MODELRT_CACHE_DIR")?.let(Path::of) ?: Path.of(System.getProperty("user.home"), ".cache", "modelrt")
+            val file = root.resolve("native").resolve(sha).resolve(name)
+            if (!Files.isRegularFile(file) || Files.size(file) != bytes.size.toLong()) {
+                Files.createDirectories(file.parent)
+                val part = Files.createTempFile(file.parent, name, ".part")
+                Files.write(part, bytes)
+                Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            }
+            java.util.Optional.of(file)
+        }.orElse(null)
 
         fun platform(): String {
             val os = System.getProperty("os.name").lowercase()
