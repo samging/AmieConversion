@@ -197,13 +197,169 @@ def _streamed_loader(qlinear: str | None, qembedding: str | None):
     return Loader
 
 
+class _fake_inner_tensors:
+    """While in it, torchao's unwrap_tensor_subclass takes a fake tensor inside a quantized one for the plain tensor it
+    stands for: its check is `type(val) is torch.Tensor`, which a FakeTensor is not, and it then asks it for the inner
+    tensors only a subclass has"""
+
+    def __enter__(self):
+        import torch
+        from torchao.utils import UnwrapTensorSubclass
+        self.cls = UnwrapTensorSubclass
+        self.saved = UnwrapTensorSubclass.right_inverse
+
+        def right_inverse(module, tensor):
+            rebuild_stack, plain_tensors, todo = [], [], [tensor]
+            while todo:
+                obj = todo.pop()
+                inner_tensors, metadata = obj.__tensor_flatten__()
+                rebuild_stack.append((type(obj), metadata, inner_tensors))
+                for attr_name in inner_tensors:
+                    val = getattr(obj, attr_name)
+                    (todo if hasattr(val, "__tensor_flatten__") else plain_tensors).append(val)
+            module.rebuild_stack = rebuild_stack
+            return plain_tensors
+
+        UnwrapTensorSubclass.right_inverse = right_inverse
+        return self
+
+    def __exit__(self, *exc):
+        self.cls.right_inverse = self.saved
+        return False
+
+
+class _Fake:
+    """The model of a fake trace ([fake] in [export]): built and quantized with no weights at all, every parameter a
+    fake tensor (shapes and types, no data), so that torch.export traces it without copying a byte; strict Dynamo
+    copies real quantized weights as it traces (1,366 aten::clone calls, 1.4 GB for Qwen2.5-0.5B). The real weights
+    go into the exported program before it is lowered ([materialize]): read from the shards and quantized one module
+    at a time, by the same calls, so the program is the one the real model gives."""
+
+    def __init__(self):
+        self.model = None
+        self.source = None
+        self.qlinear = None
+        self.qembedding = None
+
+    def loader(self, qlinear: str | None, qembedding: str | None):
+        import torch
+        from optimum.exporters.executorch.quantization import quantize_model_
+        from torch._subclasses.fake_tensor import FakeTensorMode
+        from torch.fx.experimental.symbolic_shapes import ShapeEnv
+        fake = self
+        fake.qlinear, fake.qembedding = qlinear, qembedding
+
+        class Loader:
+            @staticmethod
+            def from_pretrained(source, device_map=None, dtype=None, config=None, attn_implementation=None, generation_config=None, **_):
+                model = _empty(source, config, attn_implementation=attn_implementation)
+                if generation_config is not None:
+                    model.generation_config = generation_config
+                # The mode torch.export takes over when it finds fake parameters: its shape env tracks fakes
+                mode = FakeTensorMode(shape_env=ShapeEnv(tracked_fakes=[]), allow_non_fake_inputs=True, export=True)
+                with mode:
+                    for module in model.modules():
+                        for name, p in list(module.named_parameters(recurse=False)):
+                            if p.device.type == "meta":
+                                setattr(module, name, torch.nn.Parameter(torch.empty(p.shape, dtype=torch.float32), requires_grad=False))
+                    _Streamed(source, model).tie()
+                    if getattr(model.config, "tie_word_embeddings", False):
+                        head, embed = model.get_output_embeddings(), model.get_input_embeddings()
+                        if head is not None and embed is not None:
+                            head.weight = embed.weight
+                    # hqq searches its scales in the data, which a fake tensor has none of; affine gives the same
+                    # shapes and types, and the values are the real quantization's anyway ([materialize])
+                    with _fake_inner_tensors():
+                        quantize_model_(model, qlinear_config=qlinear, qembedding_config=qembedding, qparams_algorithm="affine")
+                model.eval()
+                fake.model, fake.source = model, source
+                return model
+        return Loader
+
+    def materialize(self, program) -> int:
+        """[program]'s fake weights replaced by real ones, a module at a time; how many tensors were replaced"""
+        import gc
+        import torch
+        from torch._subclasses.fake_tensor import is_fake
+        stream = _Streamed(self.source, self.model)
+        names = {n for n, _ in self.model.named_parameters(remove_duplicate=False)}
+        wanted = {}  # module path -> [(store, key, local name)]
+        for store in (program.state_dict, program.constants):
+            for key, value in store.items():
+                if not isinstance(value, torch.Tensor) or not is_fake(value):
+                    continue
+                name = key
+                while name not in names and "." in name:
+                    name = name.split(".", 1)[1]
+                if name not in names:
+                    raise ValueError(f"the program's {key} is no weight of the model")
+                path, local = (name.split(".parametrizations.", 1)[0], "parametrizations." + name.split(".parametrizations.", 1)[1]) \
+                    if ".parametrizations." in name else name.rsplit(".", 1)
+                wanted.setdefault(path, []).append((store, key, local))
+        done = 0
+        for path, places in wanted.items():
+            real = self._real(stream, path)
+            for store, key, local in places:
+                value = real[local]
+                old = store[key]
+                if tuple(old.shape) != tuple(value.shape) or old.dtype != value.dtype:
+                    raise ValueError(f"{key}: the real weight is {tuple(value.shape)} {value.dtype}, the traced one {tuple(old.shape)} {old.dtype}")
+                store[key] = torch.nn.Parameter(value, requires_grad=False) if isinstance(old, torch.nn.Parameter) else value
+                done += 1
+            del real
+            gc.collect()
+        return done
+
+    def _real(self, stream: "_Streamed", path: str) -> dict:
+        """The module at [path] built on its own with its real weights, quantized as the model's was: its tensors by name"""
+        import torch
+        from optimum.exporters.executorch.quantization import quantize_model_
+        from safetensors import safe_open
+        module = self.model.get_submodule(path)
+        head = self.model.get_output_embeddings()
+        embed = self.model.get_input_embeddings()
+
+        def weight(name: str) -> torch.Tensor:
+            try:
+                key = stream._key(f"{path}.{name}")
+            except KeyError:
+                # A tied head is the embeddings' weight
+                if module is head and name == "weight" and embed is not None:
+                    key = stream._key(f"{_path_of(self.model, embed)}.weight")
+                else:
+                    raise
+            with safe_open(stream.shards[key], framework="pt") as f:
+                return f.get_tensor(key).to(torch.float32)
+
+        if isinstance(module, torch.nn.Linear):
+            alone = torch.nn.Linear(module.in_features, module.out_features, bias=module.bias is not None, device="meta")
+            config = dict(qlinear_config=self.qlinear)
+        elif isinstance(module, torch.nn.Embedding):
+            alone = torch.nn.Embedding(module.num_embeddings, module.embedding_dim, device="meta")
+            config = dict(qembedding_config=self.qembedding)
+        else:
+            return {n: weight(n) for n, _ in module.named_parameters(recurse=False)}
+        alone.weight = torch.nn.Parameter(weight("weight"), requires_grad=False)
+        if isinstance(alone, torch.nn.Linear) and alone.bias is not None:
+            alone.bias = torch.nn.Parameter(weight("bias"), requires_grad=False)
+        holder = torch.nn.Sequential()
+        holder.add_module("m", alone)
+        with _chunked_quantization():
+            quantize_model_(holder, **config)
+        return {n: p.detach() for n, p in holder.m.named_parameters()}
+
+
+def _path_of(model, module) -> str:
+    return next(n for n, m in model.named_modules() if m is module)
+
+
 def export(source: str, output: str, max_seq_len: int = 1024, qlinear: str | None = "8da4w", fast: bool = True,
-           streamed: bool = True) -> dict:
+           streamed: bool = True, fake: bool = False) -> dict:
     """[source] (a downloaded snapshot) as [output] (.pte); what the program says of itself and the files it wrote.
     Streamed, in a process of its own (this Python, `-c`, its arguments and answer as JSON files beside the output):
     what the export held (torch keeps what it freed) goes back to the system when it ends, so the reference that comes
     next starts from nothing, and the worker's peak is the larger of the two, not their sum."""
-    args = dict(source=source, output=output, max_seq_len=max_seq_len, qlinear=qlinear, fast=fast, streamed=streamed)
+    args = dict(source=source, output=output, max_seq_len=max_seq_len, qlinear=qlinear, fast=fast, streamed=streamed, fake=fake)
     if not streamed:
         return _export(**args)
     import json
@@ -239,7 +395,7 @@ def export(source: str, output: str, max_seq_len: int = 1024, qlinear: str | Non
     return answer["ok"]
 
 
-def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fast: bool, streamed: bool) -> dict:
+def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fast: bool, streamed: bool, fake: bool = False) -> dict:
     from optimum.exporters.executorch import main_export
     from optimum.exporters.executorch.tasks import causal_lm
 
@@ -253,9 +409,22 @@ def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fas
         kwargs["qlinear"] = qlinear
     if fast:
         kwargs.update(use_custom_sdpa=True, use_custom_kv_cache=True, qembedding="8w")
+    from optimum.exporters.executorch.recipes import xnnpack
     saved = (causal_lm.AutoModelForCausalLM, causal_lm.quantize_model_)
+    saved_lower = xnnpack.to_edge_transform_and_lower
     try:
-        if streamed:
+        if fake:
+            # Traced with no weights; the real ones put in, a module at a time, just before the lowering
+            tracer = _Fake()
+            causal_lm.AutoModelForCausalLM = tracer.loader(qlinear, kwargs.get("qembedding"))
+            causal_lm.quantize_model_ = lambda *a, **k: None
+
+            def lower(programs, *a, **k):
+                for program in (programs.values() if isinstance(programs, dict) else [programs]):
+                    tracer.materialize(program)
+                return saved_lower(programs, *a, **k)
+            xnnpack.to_edge_transform_and_lower = lower
+        elif streamed:
             # Loaded and quantized a layer at a time, so optimum's own quantization after the load has nothing to do
             causal_lm.AutoModelForCausalLM = _streamed_loader(qlinear, kwargs.get("qembedding"))
             causal_lm.quantize_model_ = lambda *a, **k: None
@@ -266,6 +435,7 @@ def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fas
         raise
     finally:
         causal_lm.AutoModelForCausalLM, causal_lm.quantize_model_ = saved
+        xnnpack.to_edge_transform_and_lower = saved_lower
     pte = next(work.glob("*.pte"))
     pte.replace(out)
     data = []
@@ -276,7 +446,7 @@ def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fas
         data.append(str(target))
     shutil.rmtree(work, ignore_errors=True)
     return {"pte": str(out), "ptd": data, "max_seq_len": max_seq_len, "qlinear": qlinear or "none", "fast": fast,
-            "streamed": streamed, "seconds": round(time.time() - started, 1)}
+            "streamed": streamed, "fake": fake, "seconds": round(time.time() - started, 1)}
 
 
 def reference(source: str, text: str, streamed: bool = True) -> dict:
