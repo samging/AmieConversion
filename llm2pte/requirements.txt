@@ -1,0 +1,6 @@
+# Hugging Face LLM (original weights) -> ExecuTorch .pte with its KV cache inside, for token-by-token generation.
+# executorch must match the runtime in runtime/ (ET_VERSION in runtime/build.sh), torch the version it is built for.
+executorch==1.2.0
+torch==2.11.0
+transformers
+optimum-executorch

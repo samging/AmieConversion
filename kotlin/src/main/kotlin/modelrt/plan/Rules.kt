@@ -79,9 +79,12 @@ public data class InputPlan(val name: String, val dtype: String, val shape: List
     }
 }
 
-/** How close a converted model must answer to its source: |a - b| <= atol (· max|b| when [scaled]) + rtol · |b| */
-public data class Tolerance(val atol: Double, val rtol: Double, val scaled: Boolean, val why: String) {
-    override fun toString(): String = "${if (scaled) "${atol}·max|x|" else "$atol"} + $rtol·|x| ($why)"
+/**
+ * How close a converted model must answer to its source: |a - b| <= atol (· max(max|b|, [floor]) when [scaled]) + rtol · |b|.
+ * A [floor] of 1 scales only outputs larger than 1 (logits in the hundreds), leaving small ones (embeddings) at atol
+ */
+public data class Tolerance(val atol: Double, val rtol: Double, val scaled: Boolean, val why: String, val floor: Double = 1e-6) {
+    override fun toString(): String = "${if (!scaled) "$atol" else if (floor >= 1.0) "${atol}·max(1, max|x|)" else "${atol}·max|x|"} + $rtol·|x| ($why)"
 }
 
 /**
@@ -183,7 +186,9 @@ public object Rules {
         runtime == "coreml" -> Tolerance(2e-2, 5e-2, true, "CoreML computes in float16")
         digest.halfPrecision -> Tolerance(2e-2, 5e-2, true, "the source computes in float16, the conversion in ${dtype.cliName}")
         dtype != ExportDType.FLOAT32 -> Tolerance(2e-2, 5e-2, true, "converted to ${dtype.cliName}")
-        else -> Tolerance(1e-4, 1e-3, false, "float32 on both sides")
+        // float32 sums in another order differ by a few units in the last place of the largest values: 4e-4 on gpt2's
+        // logits, which reach the hundreds, is 1e-6 of them, so the limit grows with an output past 1
+        else -> Tolerance(1e-4, 1e-3, true, "float32 on both sides", floor = 1.0)
     }
 
     private val INTS = setOf("int64", "int32")

@@ -135,6 +135,7 @@ is refused before Python converts anything. Every result is cached by content in
 | ExportedProgram → `.mlpackage` | `pipeline.mlpackageFromProgram(program)` (cached), `pipeline.coreMLFromProgram(program, output)` |
 | written where you keep models | `pipeline.writePte(source, output, shapes, backend)`, `writeMlpackage`, `writeAoti`, `writeProgram`: the last step written to `output` and not cached (the ExportedProgram before it is) |
 | a conversion checked | `pipeline.verify(source, model, shapes)`: against ONNX Runtime (ONNX) or PyTorch (`.pt2`, TorchScript) |
+| language model → `.pte` | `pipeline.languageModels`: `download(repo)`, `export(source, output, maxSeqLen, qlinear)`, `reference(source)`, and `LanguageModels.check(logits, reference)`: cosine at least 0.95 to the float32 original and the same next token among its best 5. The program's `forward(input_ids [1, n], cache_position [n])` keeps its cache between runs. HF_TOKEN for a gated repo |
 
 `inputShape` (a `LongArray`) is still taken for a single-input model: it pins the first input.
 

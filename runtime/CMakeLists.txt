@@ -22,8 +22,10 @@ file(READ "${EXECUTORCH_SOURCE_DIR}/version.txt" _et_version)
 string(STRIP "${_et_version}" _et_version)
 set(PTE_EXECUTORCH_VERSION "${_et_version}" CACHE STRING "ExecuTorch version reported by the runtime")
 
-# What ExecuTorch builds: the Module API, file and mmap loaders, .ptd (flat tensor) support, tensor helpers and
-# the optimized CPU kernels. Everything else (pybind, devtools, LLM, Apple backends, tests) stays off.
+# What ExecuTorch builds: the Module API, file and mmap loaders, .ptd (flat tensor) support, tensor helpers, the
+# optimized CPU kernels, and for language models (llm2pte) the LLM kernels (custom_sdpa, update_cache: attention over
+# the KV cache in place) and the quantized ones (int8 embeddings). Everything else (pybind, devtools, the LLM runner
+# and tokenizers, Apple backends, tests) stays off.
 macro(et_force_option name value)
   set(${name} ${value} CACHE BOOL "" FORCE)
 endmacro()
@@ -42,8 +44,10 @@ et_force_option(EXECUTORCH_BUILD_COREML OFF)
 et_force_option(EXECUTORCH_BUILD_MPS OFF)
 et_force_option(EXECUTORCH_BUILD_EXTENSION_LLM OFF)
 et_force_option(EXECUTORCH_BUILD_EXTENSION_LLM_RUNNER OFF)
-et_force_option(EXECUTORCH_BUILD_KERNELS_LLM OFF)
-et_force_option(EXECUTORCH_BUILD_KERNELS_QUANTIZED OFF)
+et_force_option(EXECUTORCH_BUILD_KERNELS_LLM ON)
+et_force_option(EXECUTORCH_BUILD_KERNELS_LLM_AOT OFF)
+et_force_option(EXECUTORCH_BUILD_KERNELS_QUANTIZED ON)
+et_force_option(EXECUTORCH_BUILD_KERNELS_QUANTIZED_AOT OFF)
 et_force_option(EXECUTORCH_BUILD_KERNELS_TORCHAO OFF)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 
@@ -52,6 +56,8 @@ add_subdirectory("${EXECUTORCH_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/executorch" EXC
 # Kernels and backends register themselves from static constructors, which the linker drops unless the
 # whole archive is loaded.
 executorch_target_link_options_shared_lib(optimized_native_cpu_ops_lib)
+executorch_target_link_options_shared_lib(custom_ops)
+executorch_target_link_options_shared_lib(quantized_ops_lib)
 
 add_library(pte_runtime SHARED src/pte_runtime.cpp)
 # CoreML (.mlpackage) in the same library on Apple platforms: a system framework, so it adds no dependency
@@ -73,6 +79,8 @@ target_link_libraries(
           extension_tensor
           extension_threadpool
           optimized_native_cpu_ops_lib
+          custom_ops
+          quantized_ops_lib
 )
 if(PTE_WITH_XNNPACK)
   executorch_target_link_options_shared_lib(xnnpack_backend)

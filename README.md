@@ -20,7 +20,8 @@ model.onnx ──AOTI4onnx──▶ program.pt2 ──pt2Topte────▶ mo
 | `AOTI4onnx/` | ONNX → `torch.export` ExportedProgram (`--format aoti`: AOTInductor package) | `AOTI4onnx/.venv` |
 | `pt2Topte/` | ExportedProgram → ExecuTorch `.pte`, weights in a `.ptd` (XNNPACK or portable kernels) | `pt2Topte/.venv` |
 | `pt2ToMlmodel/` | ExportedProgram → CoreML `.mlpackage` (also `seqPipeline.sh`) | `pt2ToMlmodel/venv` |
-| `runtime/` | `libpte_runtime`: ExecuTorch 1.2 built from source, linked statically, behind `pte_runtime.h`; on macOS also CoreML, behind `coreml_runtime.h`. `libaoti_runtime`: AOTInductor packages on libtorch, behind `aoti_runtime.h` | native |
+| `llm2pte/` | A causal language model's Hugging Face weights → ExecuTorch `.pte` with its KV cache inside, int4 linear layers on XNNPACK, no custom operators (optimum-executorch). For models whose ONNX is an ONNX Runtime GenAI build, which has no ONNX route | `llm2pte/.venv` |
+| `runtime/` | `libpte_runtime`: ExecuTorch 1.2 built from source (XNNPACK, the optimized kernels, and the LLM and quantized kernels language models use), linked statically, behind `pte_runtime.h`; on macOS also CoreML, behind `coreml_runtime.h`. `libaoti_runtime`: AOTInductor packages on libtorch, behind `aoti_runtime.h` | native |
 | `amieconv/` | AmieConversion's own Python: digests models, and calls the three converters **as libraries**, through one long-lived worker per environment (`worker.py`, JSON over stdin/stdout). The converters only convert; nothing here decides | each converter's env |
 | `kotlin/` | The `modelrt` library: digest, rules and plan, conversions, checks, tensors and models on the C API, a content-addressed cache | JVM 22+ |
 | `convert.sh` | Any supported from → to conversion, in one command, in the right environments | shell |

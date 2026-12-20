@@ -29,6 +29,13 @@ updateConfigFile() {
   mkdir -p $INSTALL_PATH/$NCONV_C && mv $CURRENT/$NCONV_C/ $INSTALL_PATH/$NCONV_C
   writePathAndEnv $CURRENT/$NCONV_C $INSTALL_PATH/$NCONV_C
 
+  # Language models from their Hugging Face weights (optimum-executorch), a converter with its own venv
+  if [ -d "$CURRENT/llm2pte" ]; then
+    echo "Moving llm2pte"
+    mkdir -p $INSTALL_PATH/llm2pte && mv $CURRENT/llm2pte/ $INSTALL_PATH/llm2pte
+    writePathAndEnv $CURRENT/llm2pte $INSTALL_PATH/llm2pte
+  fi
+
   # AmieConversion's own Python, which the JVM calls the converters through
   echo "Moving amieconv"
   mkdir -p $INSTALL_PATH && cp -R $CURRENT/amieconv $INSTALL_PATH/

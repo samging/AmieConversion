@@ -20,7 +20,7 @@ build_dir="$here/build"
 python="${PTE_BUILD_PYTHON:-$root/pt2Topte/.venv/bin/python}"
 
 # Only the submodules the runtime build needs: flatbuffers for the program format, gflags (always configured), the optimized kernels'
-# dependencies, and XNNPACK with its own.
+# dependencies, XNNPACK with its own, and torchao, whose CPU kernels the LLM attention (custom_sdpa) is built on.
 et_submodules=(
     third-party/flatbuffers
     third-party/flatcc
@@ -33,6 +33,7 @@ et_submodules=(
     backends/xnnpack/third-party/FXdiv
     backends/xnnpack/third-party/cpuinfo
     backends/xnnpack/third-party/pthreadpool
+    third-party/ao
 )
 
 case "$(uname -s)" in

@@ -1,0 +1,121 @@
+package modelrt
+
+import modelrt.convert.ConversionException
+import modelrt.convert.ConverterLayout
+import modelrt.verify.Verification
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Duration
+import kotlin.math.sqrt
+
+/** A language model's weights as downloaded: the snapshot's folder and the commit it is */
+public data class LlmSource(val repo: String, val path: Path, val revision: String)
+
+/**
+ * A language model as an ExecuTorch program: `forward(input_ids [1, n], cache_position [n])`, [maxSeqLen] tokens kept.
+ * A [fast] one uses ExecuTorch's LLM kernels (custom_sdpa, update_cache) and int8 embeddings: the runtime has them
+ */
+public data class LlmProgram(val pte: Path, val ptd: List<Path>, val maxSeqLen: Int, val qlinear: String, val seconds: Double)
+
+/** The original model's answer to a text: its token ids and the logits after the last of them, in float32 */
+public data class LlmReference(val ids: LongArray, val logits: FloatArray)
+
+/**
+ * Causal language models from their Hugging Face weights to ExecuTorch, in llm2pte's environment ([amieconv.llm]):
+ * [download], [export], and the [check] of a program against [reference]. An ONNX Runtime GenAI build can't take the
+ * ONNX route (its operators are ONNX Runtime's own); the weights it was built from can take this one.
+ */
+public class LanguageModels(private val layout: ConverterLayout) {
+    /** [repo]'s weights, config and tokenizer, at [revision] (its newest when null); HF_TOKEN for a gated repo */
+    public fun download(repo: String, revision: String? = null): LlmSource {
+        requireEnv()
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call("amieconv.llm", "download", mapOf("repo" to repo, "revision" to revision), Duration.ofHours(3)) as Map<String, Any?>
+        return LlmSource(repo, Path.of(r["path"] as String), r["revision"] as String)
+    }
+
+    /** [source] as [output] (a .pte, weights beside it when the export writes them apart), with [maxSeqLen] tokens of cache */
+    public fun export(source: LlmSource, output: Path, maxSeqLen: Int = 1024, qlinear: String? = "8da4w", fast: Boolean = true): LlmProgram {
+        requireEnv()
+        output.toAbsolutePath().parent?.let { Files.createDirectories(it) }
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call(
+            "amieconv.llm", "export",
+            mapOf("source" to source.path, "output" to output, "max_seq_len" to maxSeqLen, "qlinear" to qlinear, "fast" to fast), Duration.ofHours(2),
+        ) as Map<String, Any?>
+        if (!Files.isRegularFile(output)) throw ConversionException("llm2pte finished but wrote nothing at $output")
+        return LlmProgram(output, (r["ptd"] as List<*>).map { Path.of(it as String) }, (r["max_seq_len"] as Number).toInt(), r["qlinear"] as String, (r["seconds"] as Number).toDouble())
+    }
+
+    /** The original model on [text], in float32 */
+    public fun reference(source: LlmSource, text: String = CHECK_TEXT): LlmReference {
+        requireEnv()
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call("amieconv.llm", "reference", mapOf("source" to source.path, "text" to text), Duration.ofMinutes(30)) as Map<String, Any?>
+        return LlmReference((r["ids"] as List<*>).map { (it as Number).toLong() }.toLongArray(), (r["logits"] as List<*>).map { (it as Number).toFloat() }.toFloatArray())
+    }
+
+    private fun requireEnv() {
+        if (!Files.isExecutable(layout.llmEnv.venv.resolve("bin/python"))) throw ConversionException(
+            "no llm2pte environment at ${layout.llmConverter}: ./setupEnvs.sh in AmieConversion makes it (optimum-executorch)")
+    }
+
+    public companion object {
+        /** What the check asks: a sentence whose next word is not in doubt */
+        public const val CHECK_TEXT: String = "The capital of France is"
+
+        /** The program's logits point the same way as the original's (cosine), past this */
+        public const val MIN_COSINE: Double = 0.95
+
+        /** The program's next token is among the original's best this many */
+        public const val TOP: Int = 5
+
+        /**
+         * Under this cosine the program's logits no longer point the original's way: it is broken (a wrong export),
+         * not only less exact. Between this and [MIN_COSINE] it runs, less like the original
+         */
+        public const val MIN_WORKING_COSINE: Double = 0.80
+
+        /**
+         * Whether [program]'s logits after the reference's ids agree with [reference]'s: int4 weights move every logit
+         * a little, so not number by number but by direction (cosine) and by the token it would say next
+         */
+        public fun check(program: FloatArray, reference: LlmReference): Verification {
+            val m = measure(program, reference)
+            if (m.broken != null) return Verification(false, m.broken, m.steps, null)
+            return when {
+                m.cosine < MIN_COSINE -> Verification(false, "its logits are at cosine %.4f to the original's, below $MIN_COSINE".format(m.cosine), m.steps, null)
+                m.next !in m.best -> Verification(false, "its next token ${m.next} is not among the original's best $TOP (${m.best})", m.steps, null)
+                else -> Verification(true, null, m.steps, 1 - m.cosine)
+            }
+        }
+
+        /**
+         * Whether [program] works at all: the original's vocabulary, finite logits, and its direction past
+         * [MIN_WORKING_COSINE]. One that works but fails [check] answers, only less like the original (a small model
+         * loses more to int4 weights): it is the model's loss, not a broken program
+         */
+        public fun works(program: FloatArray, reference: LlmReference): Verification {
+            val m = measure(program, reference)
+            if (m.broken != null) return Verification(false, m.broken, m.steps, null)
+            if (m.cosine < MIN_WORKING_COSINE) return Verification(false,
+                "its logits are at cosine %.4f to the original's, below $MIN_WORKING_COSINE: they no longer resemble the original's".format(m.cosine), m.steps, null)
+            return Verification(true, null, m.steps, 1 - m.cosine)
+        }
+
+        private class Measure(val broken: String?, val cosine: Double, val next: Int, val best: List<Int>, val steps: List<String>)
+
+        private fun measure(program: FloatArray, reference: LlmReference): Measure {
+            val ref = reference.logits
+            if (program.size != ref.size) return Measure("it answers ${program.size} logits, the original ${ref.size}", 0.0, -1, emptyList(), emptyList())
+            if (program.any { !it.isFinite() }) return Measure("its logits hold NaN or infinite numbers", 0.0, -1, emptyList(), emptyList())
+            var dot = 0.0; var a = 0.0; var b = 0.0
+            for (i in ref.indices) { dot += program[i] * ref[i]; a += program[i] * program[i]; b += ref[i] * ref[i] }
+            val cosine = dot / (sqrt(a) * sqrt(b))
+            val next = program.indices.maxBy { program[it] }
+            val best = ref.indices.sortedByDescending { ref[it] }.take(TOP)
+            val step = "on ${reference.ids.size} tokens: cosine %.4f to the original's logits (at least $MIN_COSINE), next token $next, the original's best $TOP $best".format(cosine)
+            return Measure(null, cosine, next, best, listOf(step))
+        }
+    }
+}

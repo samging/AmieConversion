@@ -105,7 +105,8 @@ class DigestPlanTest {
         // A fixed dimension can't be given another size
         assertFailsWith<IllegalArgumentException> { Rules.inputs(pipeline.digest(Fixtures.smallCnn(layout)), Shapes.of(longArrayOf(2, 3, 16, 16))) }
         assertTrue(Rules.tolerance(d, "executorch").scaled, "a float16 source is compared relative to its scale")
-        assertTrue(!Rules.tolerance(pipeline.digest(Fixtures.smallCnn(layout)), "executorch").scaled)
+        val float32 = Rules.tolerance(pipeline.digest(Fixtures.smallCnn(layout)), "executorch")
+        assertTrue(float32.scaled && float32.floor == 1.0, "float32 is scaled only past 1, so logits in the hundreds may differ in their last places and small outputs keep 1e-4")
     }
 
     @Test

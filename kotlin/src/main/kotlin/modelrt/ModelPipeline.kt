@@ -52,6 +52,9 @@ public class ModelPipeline(
 ) : AutoCloseable {
     public val converters: Converters = Converters(layout)
 
+    /** Language models from their Hugging Face weights to ExecuTorch, with their check */
+    public val languageModels: LanguageModels by lazy { LanguageModels(layout) }
+
     /** The runtime is loaded on first use, so conversions work without it being built. */
     public val runtime: ExecuTorchRuntime by lazy { runtime ?: ExecuTorchRuntime.default(layout.root) }
 

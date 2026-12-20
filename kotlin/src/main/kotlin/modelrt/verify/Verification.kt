@@ -99,7 +99,7 @@ public object Verifier {
             val b = floats(theirs[i])
             if (a.size != b.size) return failed("its output $i has ${a.size} numbers (${ours[i].shape.toList()}), $reference's ${b.size} (${theirs[i].shape.toList()})", steps)
             if (a.any { !it.isFinite() }) return failed("its output $i holds NaN or infinite numbers", steps)
-            val scale = if (tolerance.scaled) b.maxOfOrNull { abs(it.toDouble()) }?.coerceAtLeast(1e-6) ?: 1.0 else 1.0
+            val scale = if (tolerance.scaled) b.maxOfOrNull { abs(it.toDouble()) }?.coerceAtLeast(tolerance.floor) ?: 1.0 else 1.0
             var max = 0.0
             for (j in a.indices) {
                 val diff = abs(a[j].toDouble() - b[j].toDouble())

@@ -1,0 +1,70 @@
+Text generation models with initModOptim() (ExecuTorch), tested 2026-12-20 on macOS arm64
+
+How each was tested: initModOptim("<name>", from = "<repo>") in a scratch AMP folder, as a text model is opened:
+the Hugging Face weights downloaded, exported by AmieConversion's llm2pte (KV cache inside the program, 1024 tokens,
+int4 linear layers on XNNPACK, int8 embeddings, ExecuTorch's custom attention), then checked against the original
+weights in float32 (logits at cosine 0.95 or closer, the same next token among its best 5). Then asked
+"Name three colors." (temperature 0, at most 40 tokens), timed on the second ask. Every download and program was
+deleted after its test. For comparison, qwen3-0.6b on ONNX Runtime (initMod) answers a 60-token answer in 2.6 s,
+on ExecuTorch in 1.1 s.
+
+SUPPORTED: they export, work and answer (7)
+  EleutherAI/pythia-160m                     213M   export 2:10   answer   718 ms   cosine 1.0000
+      answer: * @param {string} name the color to use. The 'color' attribute must be a string, not an array of strings or an
+      note: a base model (no chat template): it continues the text, so its answer to a question is not a reply
+  HuggingFaceTB/SmolLM2-360M-Instruct        362M   export 6:10   answer   384 ms   cosine 0.9572
+      answer: Three colors are: red, blue, and green.
+  Qwen/Qwen2.5-0.5B-Instruct                 494M   export 5:36   answer   655 ms   cosine 0.9562
+      answer: Three colors are red, blue, and yellow.
+  Qwen/Qwen3-0.6B                            752M   export 7:27   answer   786 ms   cosine 0.9653
+      answer: 1. Red 2. Blue 3. Green
+  TinyLlama/TinyLlama-1.1B-Chat-v1.0        1.10B   export 9:42   answer  1220 ms   cosine 0.9959
+      answer: Sure, here are three colors: 1. Red - a bright and vibrant color that represents passion, energy, and exciteme
+  allenai/OLMo-2-0425-1B-Instruct           1.48B   export 12:14  answer  1249 ms   cosine 0.9970   peak RAM 5.0 GB
+      answer: Three colors are red, blue, and yellow.
+  HuggingFaceTB/SmolLM2-135M-Instruct        135M   export 4:20   answer   404 ms   cosine 0.9453   runs with a warning
+      answer: The three colors are: - Red - Green - Blue
+      note: under the 0.95 of the strict check (int4 weights cost this small a model more), its next token still the
+            original's first choice. A program that works but is less exact is kept, with a warning each time it opens;
+            only a broken one (another vocabulary, NaN, cosine under 0.80) is removed
+
+NOT EXPORTABLE (3)
+  facebook/opt-125m                             ?   no tokenizer.json in the repo (only the old slow tokenizer files), which the app's tokenizer needs
+  openai-community/gpt2                      137M   data-dependent assertion in its attention (torch.export can't trace it)
+  LiquidAI/LFM2-350M                         354M   data-dependent branching in its layers (a hybrid architecture torch.export can't trace)
+
+NOT TESTED: gated (3)
+  google/gemma-3-270m-it                     268M   gated: this account has not accepted its licence on the Hub (403)
+  google/gemma-3-1b-it                      1.00B   gated: this account has not accepted its licence on the Hub (403)
+  meta-llama/Llama-3.2-1B-Instruct          1.24B   gated: this account has not accepted its licence on the Hub (403)
+
+BIGGER MODELS: tried, over this Mac's limit of 6 GB of RAM or its free disk (9), logs in AmieCli/amie/model-tests/big
+                                                    round 1                 round 2 (streamed load, see RAM below)
+  Qwen/Qwen2.5-1.5B-Instruct                1.54B   6 GB in the export      6.1 GB in torch.export (3.8 GB before it)
+  HuggingFaceTB/SmolLM2-1.7B-Instruct       1.71B   6 GB in the export      6.2 GB in torch.export
+  Qwen/Qwen3-1.7B                           2.03B   8.3 GB in the export    6.1 GB in torch.export
+  Qwen/Qwen2.5-3B-Instruct                  3.09B   not run: disk           6.1 GB in torch.export
+  HuggingFaceTB/SmolLM3-3B                  3.08B   not run: disk           6.6 GB in torch.export
+  microsoft/Phi-3.5-mini-instruct           3.82B   not run: disk           not run: needs 11.7 GB free, 10.4 GB free
+  microsoft/Phi-4-mini-instruct             3.84B   not run: disk           not run: needs 11.7 GB free, 10.4 GB free
+  Qwen/Qwen3-4B-Instruct-2507               4.02B   not run: disk           not run: needs 12.2 GB free, 10.4 GB free
+  Qwen/Qwen2.5-7B-Instruct                  7.62B   not run: disk           not run: needs 22.3 GB free (and far over 6 GB)
+  (meta-llama/Llama-3.2-3B-Instruct         3.21B   gated)
+  Disk: the download (bfloat16) and the program are on disk at once, with swap (up to 5 GB here) in the same space.
+
+RAM: round 1 loaded the original weights whole in float32, about 4 bytes per parameter, and torchao quantized the
+embedding table and the output head whole (float32 temporaries several times their size). llm2pte now
+  - builds the model empty and reads each decoder layer from the safetensors shards only to quantize it at once;
+  - quantizes a big matrix (embeddings, head) 4,096 rows at a time: the same result to the bit, a chunk's temporaries;
+  - exports in a process of its own, so the check's reference model starts from nothing;
+  - runs the reference a layer at a time (each layer's weights read before it runs, let go after).
+Qwen2.5-0.5B: load 3.2 -> 1.7 GB, torch.export 4.1 -> 2.9 GB. What is left is torch.export itself: in strict mode
+(optimum's choice), Dynamo copies the quantized weights while it traces (1,366 aten::clone calls, 1.4 GB for
+Qwen2.5-0.5B), and the process keeps memory the load freed (Qwen2.5-1.5B holds 3.8 GB before the export for 1.9 GB
+of weights; no float32 tensor is left alive). Non-strict export copies nothing (+0.3 GB) but torch can't decompose
+torchao's int4 tensors in it yet (aot_stage2_export: expected compiled_fn to be GraphModule). So with 6 GB for a test,
+models up to about 1.5B parameters convert; from 1.5B up they need more (how much was not measured: stopped at 6 GB).
+
+Families: Qwen2.5, Qwen3, SmolLM2 (360M and up), TinyLlama / Llama-architecture, OLMo-2 and GPT-NeoX (Pythia) work. GPT-2 and
+LFM2 do not export. Llama 3.2 and Gemma 3 (gated) and the bigger models are likely to work with more RAM (the same
+architectures as the supported ones: Qwen2.5, Qwen3, SmolLM, Phi) but did not convert here.

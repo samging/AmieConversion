@@ -26,6 +26,10 @@ public class ConverterLayout(
     public val pteEnv: PythonEnv by lazy { env(PTE, pteConverter, listOf(pteConverter)) }
     public val coremlEnv: PythonEnv by lazy { env(COREML, coremlConverter, listOf(coremlConverter)) }
 
+    /** llm2pte: language models from their Hugging Face weights to ExecuTorch (optimum-executorch); its own venv */
+    public val llmConverter: Path = (root ?: onnxConverter.parent).resolve(LLM)
+    public val llmEnv: PythonEnv by lazy { env(LLM, llmConverter, listOf(llmConverter)) }
+
     private fun env(name: String, dir: Path, imports: List<Path>): PythonEnv {
         val venv = listOf(".venv", "venv").map(dir::resolve).firstOrNull { Files.isExecutable(it.resolve("bin/python")) }
             ?: dir.resolve(".venv")
@@ -34,7 +38,7 @@ public class ConverterLayout(
 
     /** Ends the environments' workers. */
     public fun stopWorkers() {
-        listOf(onnxEnv, pteEnv, coremlEnv).forEach { it.worker.close() }
+        listOf(onnxEnv, pteEnv, coremlEnv, llmEnv).forEach { it.worker.close() }
     }
 
     public companion object {
@@ -42,6 +46,7 @@ public class ConverterLayout(
         public const val PTE: String = "pt2Topte"
         public const val COREML: String = "pt2ToMlmodel"
         public const val LIBRARY: String = "amieconv"
+        public const val LLM: String = "llm2pte"
 
         /** The layout of a checkout or install whose converters are subdirectories of [root]. */
         public fun of(root: Path): ConverterLayout {
