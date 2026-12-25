@@ -1,4 +1,5 @@
 """amieconv.merge against the models run one after the other in ONNX Runtime. Run with AOTI4onnx's environment."""
+import json
 import sys
 from pathlib import Path
 
@@ -120,3 +121,32 @@ def test_what_became_of_each_model_is_said_under_its_key(tmp_path):
     assert shared["r"]["inputs"]["x"]["name"] == "x" and shared["r"]["inputs"]["x"]["shared"]
     with pytest.raises(ValueError, match="key of its own"):
         merge([a, a], str(tmp_path / "no.onnx"), parallel=True)
+
+
+def picture(path, notes=None):
+    """A convolution over an image of any size, its input named as every other's."""
+    graph = oh.make_graph([oh.make_node("Conv", ["pixels", "w"], ["y"])], "g", [oh.make_tensor_value_info("pixels", T.FLOAT, ["n", 3, "h", "w"])],
+                          [oh.make_tensor_value_info("y", T.FLOAT, ["n", 2, "p", "q"])], [nh.from_array(R.random((2, 3, 3, 3), np.float32), "w")])
+    model = oh.make_model(graph, opset_imports=[oh.make_opsetid("", 17)], ir_version=8)
+    oh.set_model_props(model, notes or {})
+    onnx.save(model, path)
+    return str(path)
+
+
+def noted(path) -> dict:
+    return {p.key: p.value for p in onnx.load(path).metadata_props}
+
+
+def test_each_input_keeps_its_image_size(tmp_path):
+    a, b = picture(tmp_path / "a.onnx", {"imgsz": "[640, 640]"}), picture(tmp_path / "b.onnx")
+    two, three = tmp_path / "two.onnx", tmp_path / "three.onnx"
+    merge([a, b], str(two), parallel=True, image_sizes=[{"pixels": [256, 256]}, {"pixels": [224, 160]}])
+    assert json.loads(noted(two)[merging.IMAGE_SIZES]) == {"pixels": [256, 256], "m2_pixels": [224, 160]}
+    # Different sizes whose dimensions share their names
+    assert [y.shape[2:] for y in run(two, np.zeros((1, 3, 256, 256), np.float32), np.zeros((1, 3, 224, 160), np.float32))] == [(254, 254), (222, 158)]
+    # A merge of a merge: the one note says it all, by the new names
+    merge([b, str(two)], str(three), parallel=True, image_sizes=[{}, {"pixels": [256, 256], "m2_pixels": [224, 160]}])
+    assert json.loads(noted(three)[merging.IMAGE_SIZES]) == {"m2_pixels": [256, 256], "m2_m2_pixels": [224, 160]}
+    assert sum(merging.IMAGE_SIZES in k for k in noted(three)) == 1
+    merge([a, b], str(tmp_path / "plain.onnx"), parallel=True)
+    assert merging.IMAGE_SIZES not in noted(tmp_path / "plain.onnx")

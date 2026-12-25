@@ -16,6 +16,9 @@ import java.nio.file.StandardOpenOption
  *    else `num_channels` of its config.json; else 3
  *  - height and width from the model's own `imgsz` note (Ultralytics' YOLO), else its preprocessor_config.json (what a photo is made into), else `image_size` of its
  *    config.json; else [DEFAULT_SIDE]
+ *
+ * A merged model (amieconv.merge) has no configs of its own beside it, and its inputs may take images of different sizes:
+ * the merge notes in it the size of each, and that note is all that counts there.
  */
 public data class ImageHints(
     /** What the weights say, by input name */
@@ -24,6 +27,8 @@ public data class ImageHints(
     val configured: Long?,
     val height: Long?,
     val width: Long?,
+    /** Height and width by input name, as a merge notes them; [height] and [width] are for every input */
+    val sizes: Map<String, Pair<Long, Long>> = emptyMap(),
 ) {
     /** [count] channels on [axis] of the input */
     public data class Channels(val count: Long, val axis: Int)
@@ -31,19 +36,23 @@ public data class ImageHints(
     /** Whether a file says the height and width, so they are no guess */
     public val sized: Boolean get() = height != null && width != null
 
+    /** Height and width of the images the input [name] takes, null when no file says */
+    public fun sizeOf(name: String): Pair<Long, Long>? = sizes[name] ?: if (height != null && width != null) height to width else null
+
     /** [shape] of the rank 4 input [name] with its open sizes (-1, 0) filled; the fixed ones are kept. [side] is for what no file says */
     public fun fill(name: String, shape: List<Long>, batch: Long = 1, side: Long = DEFAULT_SIDE): List<Long> {
         require(shape.size == 4) { "$name has rank ${shape.size}, an image has 4" }
         val known = channels[name]
         val axis = known?.axis?.takeIf { it in 1..3 } ?: if (shape[3] in 1L..4L && shape[1] !in 1L..4L) 3 else 1
         val rows = if (axis == 1) 2 else 1
-        return shape.mapIndexed { i, size ->
+        val size = sizeOf(name)
+        return shape.mapIndexed { i, declared ->
             when {
-                size > 0 -> size
+                declared > 0 -> declared
                 i == 0 -> batch
                 i == axis -> known?.count ?: configured ?: 3
-                i == rows -> height ?: side
-                else -> width ?: side
+                i == rows -> size?.first ?: height ?: side
+                else -> size?.second ?: width ?: side
             }
         }
     }
@@ -52,10 +61,25 @@ public data class ImageHints(
         public const val DEFAULT_SIDE: Long = 224
         public val NONE: ImageHints = ImageHints(emptyMap(), null, null, null)
 
+        /** The note amieconv.merge leaves in a merged model: `{"<input>": [height, width]}` */
+        private const val MERGED_SIZES = "amieconv.image_sizes"
+
         /** The hints of the model at [onnx]; what can't be read is left unsaid, never an error */
-        public fun of(onnx: Path): ImageHints {
-            val graph = runCatching { OnnxGraph.read(onnx) }.getOrNull()
+        public fun of(onnx: Path): ImageHints = of(onnx, runCatching { OnnxGraph.read(onnx) }.getOrNull())
+
+        /** The image size a file says for each input of the model at [onnx], for a merge to note */
+        internal fun sizesOf(onnx: Path): Map<String, List<Long>> {
+            val graph = runCatching { OnnxGraph.read(onnx) }.getOrNull() ?: return emptyMap()
+            val hints = of(onnx, graph)
+            return graph.inputs.mapNotNull { name -> hints.sizeOf(name)?.let { name to it.toList() } }.toMap()
+        }
+
+        private fun of(onnx: Path, graph: OnnxGraph?): ImageHints {
             val channels = runCatching { graph?.imageChannels() }.getOrNull() ?: emptyMap()
+            graph?.notes?.get(MERGED_SIZES)?.let { note ->
+                val sizes = runCatching { (Json.parse(note) as Map<*, *>).mapNotNull { (name, size) -> side(size)?.let { name.toString() to it } }.toMap() }.getOrDefault(emptyMap())
+                return ImageHints(channels, null, null, null, sizes)
+            }
             val noted = graph?.notes?.get("imgsz")?.let { runCatching { side(Json.parse(it)) }.getOrNull() }
             val homes = homes(onnx)
             val config = json(homes, "config.json")
@@ -101,7 +125,7 @@ public data class ImageHints(
 /** An ONNX file's graph without its weights: nodes, inputs and the dimensions of the initializers, read from the protobuf as it lies in the file */
 internal class OnnxGraph private constructor(
     private val nodes: List<Node>,
-    private val inputs: Set<String>,
+    val inputs: Set<String>,
     private val dims: Map<String, List<Long>>,
     /** What the exporter noted about the model (metadata_props) */
     val notes: Map<String, String>,

@@ -1,5 +1,6 @@
 package modelrt.convert
 
+import modelrt.digest.ImageHints
 import modelrt.plan.InputPlan
 import java.nio.file.Files
 import java.nio.file.Path
@@ -63,7 +64,8 @@ public class Converters(public val layout: ConverterLayout = ConverterLayout.dis
      * [models] (ONNX) merged into one graph at [output], with amieconv.merge: each fed by those before it, through
      * [connect] (an output's name to an input's) or by what fits; or side by side when [parallel], sharing the inputs
      * of the same name when [shareInputs]. An existing [output] is kept unless [overwrite]. [MergedOnnx.models] is by [keys],
-     * one for each model, else by the names of their files.
+     * one for each model, else by the names of their files. The image size each model's configs say goes into the merged
+     * one ([ImageHints]), which has no configs beside it.
      */
     @Suppress("UNCHECKED_CAST")
     public fun mergeOnnx(
@@ -71,12 +73,13 @@ public class Converters(public val layout: ConverterLayout = ConverterLayout.dis
         shareInputs: Boolean = false, overwrite: Boolean = false, keys: List<String>? = null,
     ): MergedOnnx {
         models.forEach { requireFile(it, "ONNX model") }
+        val sizes = models.map(ImageHints::sizesOf)
         val r = layout.onnxEnv.worker.call(
             "amieconv.merge", "merge",
             mapOf(
                 "models" to models, "output" to output, "connect" to connect.map { listOf(it.first, it.second) },
                 "parallel" to parallel, "share_inputs" to shareInputs, "overwrite" to overwrite, "keys" to keys,
-            ),
+            ) + if (sizes.any { it.isNotEmpty() }) mapOf("image_sizes" to sizes) else emptyMap(),
         ) as Map<String, Any?>
         return MergedOnnx(
             produced(output), r["inputs"] as List<String>, r["outputs"] as List<String>,

@@ -6,6 +6,7 @@
 What onnx.compose leaves to its caller is done here: one opset and IR version for all, names that clash, weights over
 protobuf's 2 GB, and which output feeds which input when nobody said.
 """
+import json
 import os
 import shutil
 import tempfile
@@ -16,6 +17,8 @@ from onnx import compose, helper, version_converter
 
 # A protobuf message holds 2 GB at most: well before that the weights go to a file beside the model
 _INLINE_LIMIT = 1_500_000_000
+# The image size of each input, {"<input>": [height, width]}: a merged model has no configs beside it, and its inputs may differ
+IMAGE_SIZES = "amieconv.image_sizes"
 
 
 def _inputs(graph) -> list:
@@ -183,11 +186,13 @@ def _part(model, order: int, prefix: str, first: int) -> dict:
     }
 
 
-def merge(models: list, output: str, connect: list = None, parallel: bool = False, share_inputs: bool = False, overwrite: bool = False, keys: list = None) -> dict:
+def merge(models: list, output: str, connect: list = None, parallel: bool = False, share_inputs: bool = False, overwrite: bool = False, keys: list = None,
+          image_sizes: list = None) -> dict:
     """[models] (paths) as one ONNX model at [output]; [connect] is [[output, input], ...], names as the models have them.
 
     The answer's "models" says what became of each, under its key of [keys] (else its file's name): where its operators
     are in the merged graph, the prefix its names got, and what each of its inputs and outputs is called or joined to.
+    [image_sizes] says for each model what its configs do, {input: [height, width]}; the merged one notes it (IMAGE_SIZES).
     """
     if len(models) < 2:
         raise ValueError("a merge takes two models or more")
@@ -244,6 +249,9 @@ def merge(models: list, output: str, connect: list = None, parallel: bool = Fals
     if left:
         raise ValueError(f"no output and input for {', '.join('='.join(p) for p in left)}")
 
+    if image_sizes and any(image_sizes):
+        _note_sizes(merged, [parts[k] for k in keys], image_sizes)
+
     out.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".merge-", dir=out.parent))
     try:
@@ -266,6 +274,19 @@ def merge(models: list, output: str, connect: list = None, parallel: bool = Fals
         return result
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _note_sizes(model, parts: list, sizes: list):
+    """[sizes] in the merged [model]'s notes, by the names its inputs have there. The note of a model that was a merge itself goes: its sizes are among these."""
+    images = {i.name for i in _inputs(model.graph) if len(i.type.tensor_type.shape.dim) in (3, 4)}
+    noted = {}
+    for part, own in zip(parts, sizes):
+        for name, size in own.items():
+            now = part["inputs"].get(name, {}).get("name")
+            if now in images:  # an input shared by several takes the first one's size
+                noted.setdefault(now, size)
+    notes = {p.key: p.value for p in model.metadata_props if p.key != IMAGE_SIZES and not p.key.endswith("." + IMAGE_SIZES)}
+    helper.set_model_props(model, {**notes, IMAGE_SIZES: json.dumps(noted)})
 
 
 def _opens(path: Path):

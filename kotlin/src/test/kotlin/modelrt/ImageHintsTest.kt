@@ -1,6 +1,7 @@
 package modelrt
 
 import modelrt.convert.ConverterLayout
+import modelrt.convert.Converters
 import modelrt.digest.ImageHints
 import java.nio.file.Files
 import java.nio.file.Path
@@ -53,6 +54,23 @@ class ImageHintsTest {
         }
         assertEquals(listOf(1L, 3L, 480L, 640L), noted("[480, 640]").fill("images", open))
         assertEquals(listOf(1L, 3L, 28L, 28L), noted("[oops").fill("images", open), "not a size")
+    }
+
+    @Test
+    fun `a merged model keeps the size of each of its inputs`() {
+        val sized = repo(model("channels" to 3), "config.json" to """{"image_size": 256}""")
+        val other = repo(model("channels" to 1), "config.json" to """{"image_size": [28, 32]}""")
+        val unsaid = repo(model("channels" to 3))
+        val out = Files.createTempDirectory("modelrt-merged")
+        Converters(layout).use { converters ->
+            val two = converters.mergeOnnx(listOf(sized, other), out.resolve("two.onnx"), parallel = true, keys = listOf("a", "b")).path
+            val hints = ImageHints.of(two)
+            assertEquals(listOf(1L, 3L, 256L, 256L), hints.fill("pixels", open))
+            assertEquals(listOf(1L, 1L, 28L, 32L), hints.fill("m2_pixels", open))
+            val three = ImageHints.of(converters.mergeOnnx(listOf(unsaid, two), out.resolve("three.onnx"), parallel = true, keys = listOf("a", "b")).path)
+            assertEquals(listOf(1L, 3L, 224L, 224L), three.fill("pixels", open), "no file says: the default, not another's")
+            assertEquals(listOf(1L, 3L, 256L, 256L), three.fill("m2_pixels", open))
+        }
     }
 
     @Test
