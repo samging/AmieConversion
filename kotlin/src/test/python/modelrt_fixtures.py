@@ -78,3 +78,28 @@ def unconvertible(path: str) -> str:
 
 def fail(message: str) -> None:
     raise KeyError(message)
+
+
+def image_model(path: str, channels: int = 1, last: bool = False, group: int = 1, quantized: bool = False) -> str:
+    """A convolution over an image whose every size is open; [last]: channels last, transposed inside; [quantized]: an 8-bit weight"""
+    import numpy as np
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    weight = np.ones((2 * group, channels // group, 3, 3), np.uint8 if quantized else np.float32)
+    nodes, image = [], "pixels"
+    if last:
+        nodes.append(helper.make_node("Transpose", [image], ["first"], perm=[0, 3, 1, 2]))
+        image = "first"
+    if quantized:
+        nodes.append(helper.make_node("DynamicQuantizeLinear", [image], ["q", "s", "z"]))
+        nodes.append(helper.make_node("ConvInteger", ["q", "w", "z"], ["y"], group=group))
+    else:
+        nodes.append(helper.make_node("Conv", [image, "w"], ["y"], group=group))
+    graph = helper.make_graph(
+        nodes, "image", [helper.make_tensor_value_info("pixels", TensorProto.FLOAT, ["n", "a", "b", "c"])],
+        [helper.make_tensor_value_info("y", TensorProto.INT32 if quantized else TensorProto.FLOAT, None)], [numpy_helper.from_array(weight, "w")])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    model.ir_version = 8
+    onnx.save(model, path)
+    return path

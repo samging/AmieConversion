@@ -7,6 +7,7 @@ import modelrt.convert.Converters
 import modelrt.convert.ExportDType
 import modelrt.convert.PteBackend
 import modelrt.convert.PteFiles
+import modelrt.digest.ImageHints
 import modelrt.digest.ModelDigest
 import modelrt.plan.InputPlan
 import modelrt.plan.ModelPlan
@@ -82,7 +83,8 @@ public class ModelPipeline(
                 val key = ConversionCache.key("digest", cache.contentHash(path), cache.sourcesHash(layout.library))
                 @Suppress("UNCHECKED_CAST")
                 val json = Json.parse(cache.text(key, "digest.json") { Json.write(converters.digest(path)) }) as Map<String, Any?>
-                ModelDigest.of(kind, path, json)
+                // Beside the cached digest, not in it: the configs beside a model can change while its file doesn't
+                ModelDigest.of(kind, path, json).let { if (kind == ModelKind.ONNX) it.copy(images = ImageHints.of(path)) else it }
             }
             ModelKind.PTE, ModelKind.COREML, ModelKind.AOTI -> load(path).use { ModelDigest.of(kind, it) }
         }
@@ -361,7 +363,10 @@ public class ModelPipeline(
             return Verification(false, "no inputs can be made for it: ${e.message}", emptyList(), null)
         }
         return try {
-            reference(source).use { Verifier.compare(it, candidate, inputs, Rules.tolerance(digest, candidate.runtime, dtype)) }
+            // Only where both sides compute in float32: the other limits already allow for rounding
+            val exact = kind == ModelKind.ONNX && candidate.runtime != "coreml" && !digest.halfPrecision && !digest.quantized && dtype == ExportDType.FLOAT32
+            val again = if (exact) ({ OnnxReference(source, optimized = false) }) else null
+            reference(source).use { Verifier.compare(it, candidate, inputs, Rules.tolerance(digest, candidate.runtime, dtype), again) }
         } catch (e: Exception) {
             Verification(false, "its source couldn't be run to compare with: ${e.message}", emptyList(), null)
         }

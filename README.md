@@ -65,6 +65,7 @@ when (val route = plan.route(Target.PTE)) {
 
 ```sh
 ./setupEnvs.sh          # one isolated venv per converter (uv, Python 3.12), with pytest and pytest-cov
+./setupEnvs.sh --check  # only says whether they work: a small model, onnx -> pt2 -> pte
 runtime/build.sh        # fetches ExecuTorch v1.2.0 (only the submodules it needs) and builds the runtime
 ./testConverters.sh     # converter unit tests with coverage
 cd kotlin && ./gradlew test   # end-to-end tests: converters, runtime, CoreML (JDK 22+)
@@ -78,19 +79,31 @@ AOTI4onnx's environment has torch; it links that libtorch, from where it is, so 
 each machine. The Gradle build bundles the library into the jar when `runtime/dist` exists.
 ExecuTorch's version (`ET_VERSION` in `runtime/build.sh`) must match `executorch` in `pt2Topte/requirements.txt`.
 
+### Image inputs, checks and merging
+
+- **Open sizes** (`digest/ImageHints.kt`). Channels come from the weights of the first convolution an input reaches (1, 3
+  or 4, first or last), then `num_channels`; height and width from the exporter's `imgsz` note, `preprocessor_config.json`,
+  then `config.json`; else 3 and 224.
+- **Detectors** (`verify/Detections.kt`). Rows with nearly the same score may come in another order: they are matched one
+  to one, box, score and class together. At most 1% of them, at the cut end of the list, may be others.
+- **Limits.** Where both sides compute in float32 and a model misses its limit by little, the source is run again with ONNX Runtime's
+  optimizations off. The limit becomes twice what the source differs from itself by, never over ten times the usual.
+- **Merging** (`amieconv/merge.py`, `Converters.mergeOnnx`). ONNX graphs in a chain or side by side, names kept apart
+  by a key per model.
+
 ## Kotlin library
 
 There is no command line on the JVM side: the Kotlin module is a library for other projects to call. Install it
 in the local Maven repository and depend on it:
 
 ```sh
-cd kotlin && ./gradlew publishToMavenLocal      # modelrt:modelrt:0.2.0, with libpte_runtime bundled
+cd kotlin && ./gradlew publishToMavenLocal      # modelrt:modelrt:0.3.1, with libpte_runtime bundled
 ```
 
 ```kotlin
 // build.gradle.kts of the calling project
 repositories { mavenLocal() }
-dependencies { implementation("modelrt:modelrt:0.3.0") }
+dependencies { implementation("modelrt:modelrt:0.3.1") }
 ```
 
 ```kotlin

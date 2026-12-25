@@ -65,6 +65,8 @@ public data class ModelDigest(
     val converterOpset: Int?,
     /** ONNX: the files its external data is in, relative to it */
     val externalFiles: List<String> = emptyList(),
+    /** ONNX: what its weights and configs say of the sizes its image inputs leave open */
+    val images: ImageHints = ImageHints.NONE,
 ) {
     /** The ONNX operator set of the default domain */
     public val opset: Int? get() = opsets["ai.onnx"] ?: opsets[""]
@@ -72,6 +74,9 @@ public data class ModelDigest(
     /** Whether it computes in float16 somewhere it can be seen: inputs, outputs or weights */
     public val halfPrecision: Boolean
         get() = (inputs + outputs).any { it.dtype == "float16" || it.dtype == "bfloat16" } || weightTypes.keys.any { it == "float16" || it == "bfloat16" }
+
+    /** Whether it computes in 8-bit integers: its answers depend on how a runtime rounds */
+    public val quantized: Boolean get() = ops.keys.any { it in QUANTIZED_OPS }
 
     override fun toString(): String = buildString {
         append("$format")
@@ -81,6 +86,8 @@ public data class ModelDigest(
     }
 
     public companion object {
+        private val QUANTIZED_OPS = setOf("DynamicQuantizeLinear", "QuantizeLinear", "MatMulInteger", "ConvInteger", "QLinearConv", "QLinearMatMul")
+
         /** A digest from the JSON amieconv.digest answers */
         @Suppress("UNCHECKED_CAST")
         internal fun of(kind: ModelKind, path: Path, json: Map<String, Any?>): ModelDigest {

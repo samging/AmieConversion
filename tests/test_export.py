@@ -1,0 +1,155 @@
+"""amieconv.export on a convolution whose bias is an Expand. Run with AOTI4onnx's environment."""
+import sys
+from pathlib import Path
+
+import numpy as np
+import onnx
+import onnxruntime as ort
+import pytest
+import torch
+from onnx import TensorProto as T, helper as oh, numpy_helper as nh
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "AOTI4onnx" / "onnx_aoti")]
+from amieconv.export import example, onnx_to_program  # noqa: E402
+
+
+@pytest.mark.parametrize("cast", [False, True])
+def test_a_bias_made_by_expand_is_a_weight(tmp_path, cast):
+    nodes = [
+        oh.make_node("Conv", ["x", "w"], ["h"], name="one"),
+        *([oh.make_node("CastLike", ["b", "h"], ["c"], name="cast")] if cast else []),
+        oh.make_node("Expand", ["c" if cast else "b", "s"], ["bias"], name="expand"),
+        oh.make_node("Conv", ["h", "v", "bias"], ["y"], name="two"),
+    ]
+    weights = [
+        nh.from_array(np.random.rand(4, 3, 3, 3).astype(np.float32), "w"), nh.from_array(np.random.rand(5, 4, 1, 1).astype(np.float32), "v"),
+        nh.from_array(np.array(0.25, np.float64 if cast else np.float32), "b"), nh.from_array(np.array([5], np.int64), "s"),
+    ]
+    graph = oh.make_graph(nodes, "g", [oh.make_tensor_value_info("x", T.FLOAT, [1, 3, 8, 8])], [oh.make_tensor_value_info("y", T.FLOAT, [1, 5, 6, 6])], weights)
+    path = tmp_path / "m.onnx"
+    onnx.save(oh.make_model(graph, opset_imports=[oh.make_opsetid("", 18)], ir_version=8), path)
+    spec = {"name": "x", "dtype": "float32", "shape": [1, 3, 8, 8], "fill": "pattern"}
+    onnx_to_program(str(path), str(tmp_path / "m.pt2"), [spec])
+    x = example(spec)
+    got = torch.export.load(tmp_path / "m.pt2").module()(x)
+    want = ort.InferenceSession(str(path)).run(None, {"x": x.numpy()})[0]
+    np.testing.assert_allclose(got.detach().numpy(), want, atol=1e-5)
+
+
+def test_a_batch_normalization_is_named_plainly(tmp_path):
+    # Its weights take its name, and ExecuTorch's lowering finds none with a `/`
+    ones = np.ones(3, np.float32)
+    nodes = [oh.make_node("Sigmoid", ["x"], ["/a/s"]), oh.make_node("BatchNormalization", ["/a/s", "g", "z", "m", "v"], ["/a/norm.0/out"], name="/a/norm.0"), oh.make_node("Relu", ["/a/norm.0/out"], ["y"])]
+    weights = [nh.from_array(a, n) for n, a in (("g", ones * 2), ("z", ones * 0.5), ("m", ones * 0.1), ("v", ones * 3))]
+    graph = oh.make_graph(nodes, "g", [oh.make_tensor_value_info("x", T.FLOAT, [1, 3, 8, 8])], [oh.make_tensor_value_info("y", T.FLOAT, [1, 3, 8, 8])], weights)
+    path = tmp_path / "m.onnx"
+    onnx.save(oh.make_model(graph, opset_imports=[oh.make_opsetid("", 18)], ir_version=8), path)
+    spec = {"name": "x", "dtype": "float32", "shape": [1, 3, 8, 8], "fill": "pattern"}
+    onnx_to_program(str(path), str(tmp_path / "m.pt2"), [spec])
+    program = torch.export.load(tmp_path / "m.pt2")
+    assert sum(w.numel() for w in program.state_dict.values()) <= 4 * 3 + 1, "each weight is stored once"
+    assert all("/" not in name for name in program.state_dict), list(program.state_dict)
+    x = example(spec)
+    np.testing.assert_allclose(program.module()(x).detach().numpy(), ort.InferenceSession(str(path)).run(None, {"x": x.numpy()})[0], atol=1e-5)
+
+
+def test_a_weight_stored_in_integers_is_a_weight(tmp_path):
+    nodes = [
+        oh.make_node("DequantizeLinear", ["wq", "ws", "wz"], ["w"], name="weight", axis=0),
+        oh.make_node("DequantizeLinear", ["bq", "bs"], ["b"], name="bias", axis=0),
+        oh.make_node("Conv", ["x", "w", "b"], ["y"], name="conv"),
+    ]
+    rng = np.random.default_rng(0)
+    weights = [
+        nh.from_array(rng.integers(-128, 127, (4, 3, 3, 3), np.int8), "wq"), nh.from_array(np.array([0.01, 0.02, 0.03, 0.04], np.float32), "ws"),
+        nh.from_array(np.array([0, 3, -5, 7], np.int8), "wz"), nh.from_array(np.array([100, -200, 300, 5], np.int32), "bq"), nh.from_array(np.array([0.001, 0.002, 0.003, 0.004], np.float32), "bs"),
+    ]
+    graph = oh.make_graph(nodes, "g", [oh.make_tensor_value_info("x", T.FLOAT, [1, 3, 8, 8])], [oh.make_tensor_value_info("y", T.FLOAT, [1, 4, 6, 6])], weights)
+    path = tmp_path / "m.onnx"
+    onnx.save(oh.make_model(graph, opset_imports=[oh.make_opsetid("", 18)], ir_version=8), path)
+    spec = {"name": "x", "dtype": "float32", "shape": [1, 3, 8, 8], "fill": "pattern"}
+    onnx_to_program(str(path), str(tmp_path / "m.pt2"), [spec])
+    x = example(spec)
+    got = torch.export.load(tmp_path / "m.pt2").module()(x)
+    np.testing.assert_allclose(got.detach().numpy(), ort.InferenceSession(str(path)).run(None, {"x": x.numpy()})[0], atol=1e-4)
+
+
+def test_a_padded_max_pool_has_no_infinity(tmp_path):
+    # Its padding on one side only is a Pad of -inf in PyTorch, which no .pte can hold
+    node = oh.make_node("MaxPool", ["x"], ["y"], name="pool", kernel_shape=[2, 2], strides=[2, 2], pads=[0, 0, 1, 1])
+    graph = oh.make_graph([node], "g", [oh.make_tensor_value_info("x", T.FLOAT, [1, 3, 7, 7])], [oh.make_tensor_value_info("y", T.FLOAT, [1, 3, 4, 4])])
+    path = tmp_path / "m.onnx"
+    onnx.save(oh.make_model(graph, opset_imports=[oh.make_opsetid("", 18)], ir_version=8), path)
+    spec = {"name": "x", "dtype": "float32", "shape": [1, 3, 7, 7], "fill": "pattern"}
+    onnx_to_program(str(path), str(tmp_path / "m.pt2"), [spec])
+    program = torch.export.load(tmp_path / "m.pt2")
+    assert not any(isinstance(a, float) and np.isinf(a) for n in program.graph.nodes for a in n.args)
+    x = -example(spec).abs() - 5  # below zero, where a padding of 0 would win
+    np.testing.assert_allclose(program.module()(x).numpy(), ort.InferenceSession(str(path)).run(None, {"x": x.numpy()})[0])
+
+
+def test_a_weight_is_stored_once(tmp_path):
+    nodes = [oh.make_node("Conv", ["x", "w", "b"], ["h"], name="conv"), oh.make_node("MatMul", ["h", "m"], ["g"], name="mul"), oh.make_node("Add", ["g", "a"], ["y"], name="add")]
+    weights = [nh.from_array(np.random.rand(*s).astype(np.float32), n) for n, s in (("w", (4, 3, 3, 3)), ("b", (4,)), ("m", (6, 5)), ("a", (5,)))]
+    graph = oh.make_graph(nodes, "g", [oh.make_tensor_value_info("x", T.FLOAT, [1, 3, 8, 8])], [oh.make_tensor_value_info("y", T.FLOAT, [1, 4, 6, 5])], weights)
+    path = tmp_path / "m.onnx"
+    onnx.save(oh.make_model(graph, opset_imports=[oh.make_opsetid("", 18)], ir_version=8), path)
+    spec = {"name": "x", "dtype": "float32", "shape": [1, 3, 8, 8], "fill": "pattern"}
+    onnx_to_program(str(path), str(tmp_path / "m.pt2"), [spec])
+    program = torch.export.load(tmp_path / "m.pt2")
+    held = [v for v in (*program.state_dict.values(), *program.constants.values()) if isinstance(v, torch.Tensor)]
+    assert sum(v.numel() for v in held) == 4 * 3 * 3 * 3 + 4 + 6 * 5 + 5
+    x = example(spec)
+    np.testing.assert_allclose(program.module()(x).detach().numpy(), ort.InferenceSession(str(path)).run(None, {"x": x.numpy()})[0], atol=1e-5)
+
+
+def test_a_copy_of_a_tensor_in_use_goes():
+    from amieconv.export import _lowerable
+
+    class Copies(torch.nn.Module):
+        def forward(self, x):
+            y = x * 2 + 1
+            return torch.cumsum(y, 1) + torch.cumsum(y.clone(), 2), y.to(torch.float64), y.clone()
+
+    x = torch.randn(1, 4, 8)
+    program = torch.export.export(Copies(), (x,))
+    want = program.module()(x)
+    made = _lowerable(program)
+    names = [str(n.target) for n in made.graph.nodes if n.op == "call_function"]
+    # The one that is an answer stays, and so does a change of type
+    assert names.count("aten.clone.default") == 1 and names.count("aten.to.dtype") == 1, names
+    for got, was in zip(made.module()(x), want):
+        assert got.dtype == was.dtype and torch.equal(got, was)
+
+
+def test_a_copy_written_in_place_stays():
+    from amieconv.export import _lowerable
+
+    class Writes(torch.nn.Module):
+        def forward(self, x):
+            y = x * 2
+            z = y.clone()
+            z.add_(1)
+            return y + z
+
+    x = torch.randn(2, 3)
+    program = torch.export.export(Writes(), (x,))
+    want = Writes()(x)
+    made = _lowerable(program)
+    assert any(str(n.target) == "aten.clone.default" for n in made.graph.nodes)
+    assert torch.equal(made.module()(x), want)
+
+
+def test_what_a_program_gives_is_read_from_its_trace():
+    from amieconv import tensors
+    from amieconv.export import _answers
+
+    class Three(torch.nn.Module):
+        def forward(self, x):
+            return x @ x.transpose(1, 2), x.argmax(-1), {"half": x[:, :1].half()}
+
+    x = torch.randn(1, 4, 8)
+    want = tensors.outputs(Three()(x))
+    got = _answers(torch.export.export(Three(), (x,)))
+    assert [(t.dtype, t.shape) for t in got] == [(t.dtype, t.shape) for t in want]

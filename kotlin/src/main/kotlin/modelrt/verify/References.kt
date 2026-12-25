@@ -25,10 +25,14 @@ import java.nio.file.Path
 /**
  * An ONNX model on ONNX Runtime, as the reference its conversions are checked against. Takes its inputs in the
  * graph's order; a float32 tensor for a float16 input is converted to it, and float16 outputs come back as float32.
+ * Not [optimized], it runs the graph's operators as they are written, none fused: the same sums in another order.
  */
-public class OnnxReference(override val source: Path) : RuntimeModel {
+public class OnnxReference(override val source: Path, optimized: Boolean = true) : RuntimeModel {
     private val env = OrtEnvironment.getEnvironment()
-    private val session: OrtSession = env.createSession(source.toAbsolutePath().toString(), OrtSession.SessionOptions())
+    private val session: OrtSession = OrtSession.SessionOptions().use { options ->
+        if (!optimized) options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
+        env.createSession(source.toAbsolutePath().toString(), options)
+    }
 
     override val runtime: String get() = "onnxruntime"
 

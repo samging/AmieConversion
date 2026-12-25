@@ -6,6 +6,7 @@ through one long-lived worker per environment (worker.py) that the Kotlin librar
     digest.py     what a model file is: its format's version, inputs, outputs, operators (no weights loaded)
     export.py     ONNX -> ExportedProgram / AOTInductor, with the inputs the rules chose (AOTI4onnx)
     lower.py      ExportedProgram -> .pte + .ptd (pt2Topte), ExportedProgram -> .mlpackage (pt2ToMlmodel)
+    merge.py      several ONNX models merged into one graph (onnx.compose)
     reference.py  an ExportedProgram or TorchScript model run in PyTorch, to check what was converted from it
     tensors.py    tensors passed as raw files between the JVM and Python
 

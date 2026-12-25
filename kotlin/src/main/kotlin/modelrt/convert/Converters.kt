@@ -15,6 +15,14 @@ public enum class PteBackend(public val cliName: String) { XNNPACK("xnnpack"), P
 public data class PteFiles(val pte: Path, val ptd: List<Path>)
 
 /**
+ * ONNX models merged into one at [path]: its [inputs] and [outputs] with their types, what was [connected] to what, and
+ * under each model's key what became of it (its place among the operators, its names' prefix, its inputs and outputs).
+ */
+public data class MergedOnnx(
+    val path: Path, val inputs: List<String>, val outputs: List<String>, val connected: List<String>, val nodes: Int, val models: Map<String, Map<String, Any?>>,
+)
+
+/**
  * The three converters, used as Python libraries by AmieConversion's `amieconv`, each in its own environment's
  * worker (one long-lived process each, called by module and function, never by command line):
  *
@@ -49,6 +57,32 @@ public class Converters(public val layout: ConverterLayout = ConverterLayout.dis
         prepare(output)
         layout.onnxEnv.worker.call("amieconv.export", "onnx_to_aoti", exportArgs(onnx, output, inputs, dtype))
         return produced(output)
+    }
+
+    /**
+     * [models] (ONNX) merged into one graph at [output], with amieconv.merge: each fed by those before it, through
+     * [connect] (an output's name to an input's) or by what fits; or side by side when [parallel], sharing the inputs
+     * of the same name when [shareInputs]. An existing [output] is kept unless [overwrite]. [MergedOnnx.models] is by [keys],
+     * one for each model, else by the names of their files.
+     */
+    @Suppress("UNCHECKED_CAST")
+    public fun mergeOnnx(
+        models: List<Path>, output: Path, connect: List<Pair<String, String>> = emptyList(), parallel: Boolean = false,
+        shareInputs: Boolean = false, overwrite: Boolean = false, keys: List<String>? = null,
+    ): MergedOnnx {
+        models.forEach { requireFile(it, "ONNX model") }
+        val r = layout.onnxEnv.worker.call(
+            "amieconv.merge", "merge",
+            mapOf(
+                "models" to models, "output" to output, "connect" to connect.map { listOf(it.first, it.second) },
+                "parallel" to parallel, "share_inputs" to shareInputs, "overwrite" to overwrite, "keys" to keys,
+            ),
+        ) as Map<String, Any?>
+        return MergedOnnx(
+            produced(output), r["inputs"] as List<String>, r["outputs"] as List<String>,
+            (r["connections"] as List<Map<String, String>>).map { "${it["output"]} -> ${it["input"]} of ${it["model"]}" },
+            (r["nodes"] as Number).toInt(), r["models"] as Map<String, Map<String, Any?>>,
+        )
     }
 
     private fun exportArgs(onnx: Path, output: Path, inputs: List<InputPlan>, dtype: ExportDType) =

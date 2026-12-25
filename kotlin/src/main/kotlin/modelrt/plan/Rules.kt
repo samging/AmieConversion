@@ -23,8 +23,8 @@ public enum class Target(public val label: String, public val runtime: String?) 
 /**
  * The sizes open dimensions are given when a model is converted to static shapes. An input named in [inputs] takes
  * that shape whole; else a dimension named in [dims] takes its size; else the rules choose: [batch] for the first
- * dimension, [sequence] for the dimensions of token inputs (and every input sharing their names), 224 for the height
- * and width of an image (a float input of rank 4), 1 for the rest.
+ * dimension, [sequence] for the dimensions of token inputs (and every input sharing their names), for an image (a float
+ * input of rank 4) the channels its weights take and the size its configs say ([modelrt.digest.ImageHints]), 1 for the rest.
  */
 public data class Shapes(
     val batch: Long = 1,
@@ -137,7 +137,7 @@ public object Rules {
         // Names of the dimensions token inputs have past the first: a sequence, wherever else they appear
         val sequenceDims = tokens.flatMap { t -> t.shape.orEmpty().drop(1).filterIsInstance<Dim.Open>().map { it.name } }.toSet()
         return digest.inputs.mapIndexed { index, input ->
-            val shape = shapes.inputs[input.name] ?: shapes.first?.takeIf { index == 0 } ?: sizes(input, shapes, sequenceDims)
+            val shape = shapes.inputs[input.name] ?: shapes.first?.takeIf { index == 0 } ?: sizes(input, shapes, sequenceDims, digest)
             input.shape?.let { declared ->
                 require(declared.size == shape.size) { "${input.name} has rank ${declared.size}, the shape given for it $shape" }
                 declared.zip(shape).forEach { (d, s) ->
@@ -152,16 +152,18 @@ public object Rules {
         }
     }
 
-    private fun sizes(input: TensorDigest, shapes: Shapes, sequenceDims: Set<String>): List<Long> {
+    private fun sizes(input: TensorDigest, shapes: Shapes, sequenceDims: Set<String>, digest: ModelDigest): List<Long> {
         val declared = input.shape ?: throw IllegalArgumentException("${input.name} declares no shape; give it one (Shapes.inputs)")
-        val image = input.dtype !in INTS && declared.size == 4
+        // A float input of rank 4 is an image, unless it is a decoder's cache
+        val image = if (input.dtype !in INTS && declared.size == 4 && !input.name.lowercase().startsWith("past"))
+            digest.images.fill(input.name, declared.map { (it as? Dim.Fixed)?.size ?: -1 }, shapes.batch) else null
         return declared.mapIndexed { i, d ->
             when (d) {
                 is Dim.Fixed -> d.size
                 is Dim.Open -> shapes.dims[d.name] ?: when {
                     i == 0 -> shapes.batch
                     d.name in sequenceDims || input.dtype in INTS -> shapes.sequence
-                    image && i >= 2 -> 224
+                    image != null -> image[i]
                     else -> 1
                 }
             }
@@ -185,6 +187,8 @@ public object Rules {
     public fun tolerance(digest: ModelDigest, runtime: String, dtype: ExportDType = ExportDType.FLOAT32): Tolerance = when {
         runtime == "coreml" -> Tolerance(2e-2, 5e-2, true, "CoreML computes in float16")
         digest.halfPrecision -> Tolerance(2e-2, 5e-2, true, "the source computes in float16, the conversion in ${dtype.cliName}")
+        // 8-bit activations are rounded again at every layer, and a value on the edge of a step goes either way
+        digest.quantized -> Tolerance(5e-2, 5e-2, true, "the source computes in 8-bit integers, which each runtime rounds its own way", floor = 1.0)
         dtype != ExportDType.FLOAT32 -> Tolerance(2e-2, 5e-2, true, "converted to ${dtype.cliName}")
         // float32 sums in another order differ by a few units in the last place of the largest values: 4e-4 on gpt2's
         // logits, which reach the hundreds, is 1e-6 of them, so the limit grows with an output past 1
