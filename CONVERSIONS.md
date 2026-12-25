@@ -146,7 +146,7 @@ For uncached conversions to paths you choose, use `Converters(layout)`: `onnxToP
 
 | What | Where it is pinned | Why |
 |---|---|---|
-| torch 2.11.0 | `AOTI4onnx/requirements.txt`, `pt2Topte/requirements.txt`, `setupEnvs.sh` (pt2ToMlmodel) | An ExportedProgram saved by one torch version may not load in another. |
+| torch 2.11.0 | `AOTI4onnx/requirements.txt`, `pt2Topte/requirements.txt`, `pt2ToMlmodel/requirements.txt`, `llm2pte/requirements.txt` | An ExportedProgram saved by one torch version may not load in another. |
 | executorch 1.2.0 | `pt2Topte/requirements.txt` and `ET_VERSION` in `runtime/build.sh` | The runtime must read the `.pte` format the converter writes. |
 
 After changing either version, run `./setupEnvs.sh` and `runtime/build.sh --clean` again. Also delete

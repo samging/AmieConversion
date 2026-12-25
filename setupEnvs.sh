@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# Creates one isolated Python environment per converter, with uv. Nothing is installed into the system Python,
-# and no converter sees another's packages.
+# Installs the converters, side by side: each one's installer.txt names the script that installs it, in lines of the
+# form script<NAME.sh>, and that script makes an isolated Python environment (uv) from the converter's requirements.txt.
+# Nothing is installed into the system Python, and no converter sees another's packages.
 #
-#   AOTI4onnx/.venv     ONNX -> ExportedProgram (.pt2)            AOTI4onnx/requirements.txt
-#   pt2Topte/.venv      ExportedProgram -> ExecuTorch .pte + .ptd  pt2Topte/requirements.txt
-#   llm2pte/.venv       Hugging Face LLM weights -> ExecuTorch .pte llm2pte/requirements.txt (optimum-executorch)
-#   pt2ToMlmodel/venv   ExportedProgram -> CoreML .mlpackage       the packages of pt2ToMlmodel/downloadNCONV_C.sh
+#   AOTI4onnx/.venv     ONNX -> ExportedProgram (.pt2)              downloadNCONV_A.sh
+#   pt2Topte/.venv      ExportedProgram -> ExecuTorch .pte + .ptd   downloadNCONV_B.sh
+#   pt2ToMlmodel/venv   ExportedProgram -> CoreML .mlpackage        downloadNCONV_C.sh (venv/ is what seqPipeline.sh uses)
+#   llm2pte/.venv       Hugging Face LLM weights -> ExecuTorch .pte downloadNCONV_D.sh (optimum-executorch)
 #
-# Each environment also gets pytest and pytest-cov, for ./testConverters.sh.
+# Each environment also gets pytest and pytest-cov, for ./testConverters.sh. What a converter's script prints is in
+# installLogs/<converter>.log; the end of it is shown when the script failed, and the exit code is then 1.
 #
-# pt2ToMlmodel keeps its venv/ name, which seqPipeline.sh uses. Its requirements.txt is not used: it pins
-# tensorflow==1.14.0, which has no wheel for Python 3.12.
-#
-# initModOptim needs the first two (about 1.3 GB). Once both are there, a small model is converted from ONNX to a .pte
+# initModOptim needs the first two (about 1.3 GB). Once they are installed, a small model is converted from ONNX to a .pte
 # as initModOptim does it (selfTest.py), so a converter that is incomplete is said here and not at the first model.
 #
 # Usage: setupEnvs.sh [AOTI4onnx] [pt2Topte] [pt2ToMlmodel] [llm2pte]   (no argument: all four)
@@ -20,8 +19,7 @@
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-python_version="${MODELRT_PYTHON_VERSION:-3.12}"
-torch_version="2.11.0"
+logs="$root/installLogs"
 
 # What each converter must hold for amieconv to call it: a submodule without it (emptied, or at a commit of before
 # amieconv) would make an environment that converts nothing
@@ -31,8 +29,16 @@ whole() {
     grep -q "$needs" "$file" || { echo "setupEnvs: $file has no \"$needs\", which amieconv calls: its submodule is at an older commit" >&2; return 1; }
 }
 
+wholeConverter() {
+    case "$1" in
+        AOTI4onnx) whole AOTI4onnx/onnx_aoti/onnx_aoti.py "def load_onnx_as_torch" ;;
+        pt2Topte) whole pt2Topte/main.py "def convert(" ;;
+        pt2ToMlmodel) whole pt2ToMlmodel/main.py "def convert_exported" ;;
+    esac
+}
+
 selfTest() {
-    whole AOTI4onnx/onnx_aoti/onnx_aoti.py "def load_onnx_as_torch" && whole pt2Topte/main.py "def convert(" || return 1
+    wholeConverter AOTI4onnx && wholeConverter pt2Topte || return 1
     local work status=0
     for dir in AOTI4onnx pt2Topte; do
         [[ -x "$root/$dir/.venv/bin/python" ]] || { echo "setupEnvs: $dir has no environment; run $root/setupEnvs.sh $dir" >&2; return 1; }
@@ -49,49 +55,103 @@ selfTest() {
     return $status
 }
 
+# The scripts the installer.txt of [converter] names, one a line; 1 when it names none that can run. Only a file directly in
+# the converter's own folder is run: a name with a / in it, or a link, could lead out of there. A line of another
+# form (installer<package>, hardLinked<library>) is said and left alone.
+scriptsOf() {
+    local name="$1" dir="$root/$1" line script found=0
+    local form='^script[[:space:]]*<([^<>]*)>$'
+    [[ -f "$dir/installer.txt" ]] || { echo "$name: no $dir/installer.txt, which names its install script" >&2; return 1; }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        if ! [[ "$line" =~ $form ]]; then
+            echo "$name: installer.txt has a line that isn't script<NAME.sh>, left alone: $line" >&2
+            continue
+        fi
+        script="${BASH_REMATCH[1]}"
+        if ! [[ "$script" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; then
+            echo "$name: installer.txt names '$script', which isn't a file of $dir: refused" >&2
+            return 1
+        fi
+        [[ ! -e "$dir/$script" && -e "$dir/$script.sh" ]] && script="$script.sh"
+        if [[ ! -f "$dir/$script" || -L "$dir/$script" ]]; then
+            echo "$name: installer.txt names $script, but $dir has no such script" >&2
+            return 1
+        fi
+        printf '%s\n' "$script"
+        found=1
+    done < "$dir/installer.txt"
+    [[ $found -eq 1 ]] || { echo "$name: installer.txt names no script" >&2; return 1; }
+}
+
+# One converter, with everything it prints in its log
+installOne() {
+    local name="$1" scripts script
+    exec >"$logs/$name.log" 2>&1 </dev/null
+    wholeConverter "$name" || return 1
+    scripts="$(scriptsOf "$name")" || return 1
+    for script in $scripts; do
+        echo "== $name/$script"
+        (cd -- "$root/$name" && env -u PYTHONPATH -u PYTHONHOME -u VIRTUAL_ENV bash "./$script") || return 1
+    done
+}
+
 [[ "${1:-}" == "--check" ]] && { selfTest; exit; }
-
-command -v uv >/dev/null || { echo "uv is required: https://docs.astral.sh/uv/" >&2; exit 1; }
-
-# The packages of [dir]: its requirements.txt, else the ones it is known to work with (a commit without the file)
-packages() {
-    local dir="$1"
-    shift
-    if [[ -f "$root/$dir/requirements.txt" ]] && grep -q "==" "$root/$dir/requirements.txt"; then
-        printf '%s\n' -r "$root/$dir/requirements.txt"
-    else
-        echo "setupEnvs: $dir pins no versions in a requirements.txt; using $*" >&2
-        printf '%s\n' "$@"
-    fi
-}
-
-make_env() {
-    local dir="$1" env="$2"
-    shift 2
-    echo "== $dir ($env)" >&2
-    uv venv --allow-existing --python "$python_version" "$root/$dir/$env" >&2
-    uv pip install --python "$root/$dir/$env/bin/python" "$@" >&2
-    uv pip install --python "$root/$dir/$env/bin/python" pytest pytest-cov >&2
-}
 
 targets=("$@")
 [[ ${#targets[@]} -eq 0 ]] && targets=(AOTI4onnx pt2Topte pt2ToMlmodel llm2pte)
-
 for target in "${targets[@]}"; do
     case "$target" in
-        AOTI4onnx)
-            whole AOTI4onnx/onnx_aoti/onnx_aoti.py "def load_onnx_as_torch"
-            # onnx2pytorch: 0.6.1 calls convert_operations with an argument more, which breaks onnx_op_handler
-            args=(); while IFS= read -r line; do args+=("$line"); done < <(packages AOTI4onnx "torch==$torch_version" numpy onnx "onnx2pytorch==0.6.0" onnxslim onnxruntime)
-            make_env AOTI4onnx .venv "${args[@]}" ;;
-        pt2Topte)
-            whole pt2Topte/main.py "def convert("
-            args=(); while IFS= read -r line; do args+=("$line"); done < <(packages pt2Topte "torch==$torch_version" "executorch==1.2.0")
-            make_env pt2Topte .venv "${args[@]}" ;;
-        llm2pte) make_env llm2pte .venv -r "$root/llm2pte/requirements.txt" ;;
-        pt2ToMlmodel) make_env pt2ToMlmodel venv "torch==$torch_version" torchvision coremltools ;;
+        AOTI4onnx|pt2Topte|pt2ToMlmodel|llm2pte) ;;
         *) echo "unknown converter: $target" >&2; exit 2 ;;
     esac
 done
+command -v uv >/dev/null || { echo "uv is required: https://docs.astral.sh/uv/" >&2; exit 1; }
 
-if [[ -x "$root/AOTI4onnx/.venv/bin/python" && -x "$root/pt2Topte/.venv/bin/python" ]]; then selfTest; fi
+mkdir -p "$logs"
+echo "Installing ${targets[*]}, side by side; logs in $logs" >&2
+pids=()
+# Stopped halfway, nothing goes on in the background, where a Ctrl-C isn't heard
+endTree() {
+    local child
+    for child in $(pgrep -P "$1"); do endTree "$child"; done
+    kill "$1" 2>/dev/null || true
+}
+trap 'for pid in ${pids[@]+"${pids[@]}"}; do endTree "$pid"; done; echo "setupEnvs: stopped" >&2; exit 130' INT TERM
+for target in "${targets[@]}"; do
+    (
+        begun=$SECONDS
+        if (installOne "$target"); then
+            echo "  $target installed in $((SECONDS - begun)) s" >&2
+        else
+            echo "  $target FAILED after $((SECONDS - begun)) s" >&2
+            exit 1
+        fi
+    ) &
+    pids+=($!)
+done
+failed=()
+for i in "${!pids[@]}"; do
+    wait "${pids[$i]}" || failed+=("${targets[$i]}")
+done
+trap - INT TERM
+
+for target in "${targets[@]}"; do
+    sed -n -e "s/^note: /  $target: /p" -e '/left alone: /s/^/  /p' "$logs/$target.log" >&2
+done
+if [[ ${#failed[@]} -gt 0 ]]; then
+    for target in "${failed[@]}"; do
+        echo "-- the end of $logs/$target.log" >&2
+        tail -n 20 "$logs/$target.log" | sed 's/^/   /' >&2
+    done
+    echo "setupEnvs: not installed: ${failed[*]}. Run $root/setupEnvs.sh ${failed[*]} once that is put right" >&2
+    exit 1
+fi
+
+# The small conversion uses these two
+if [[ " ${targets[*]} " == *" AOTI4onnx "* || " ${targets[*]} " == *" pt2Topte "* ]]; then
+    if [[ -x "$root/AOTI4onnx/.venv/bin/python" && -x "$root/pt2Topte/.venv/bin/python" ]]; then selfTest; fi
+fi

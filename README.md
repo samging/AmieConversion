@@ -64,12 +64,17 @@ when (val route = plan.route(Target.PTE)) {
 ## Set up
 
 ```sh
-./setupEnvs.sh          # one isolated venv per converter (uv, Python 3.12), with pytest and pytest-cov
+./setupEnvs.sh          # installs the converters side by side, each in its own venv (uv, Python 3.12) with pytest
 ./setupEnvs.sh --check  # only says whether they work: a small model, onnx -> pt2 -> pte
 runtime/build.sh        # fetches ExecuTorch v1.2.0 (only the submodules it needs) and builds the runtime
 ./testConverters.sh     # converter unit tests with coverage
 cd kotlin && ./gradlew test   # end-to-end tests: converters, runtime, CoreML (JDK 22+)
 ```
+
+Each converter's `installer.txt` names the script that installs it, a line `script<downloadNCONV_A.sh>`; the script is a file
+of the converter's own folder, runs from anywhere, and takes its packages from `requirements.txt`. `setupEnvs.sh` runs them
+at the same time, says which worked, and exits with 1 when one didn't, with the end of its log
+(`installLogs/<converter>.log`). `AOTI4onnx`'s also builds its Rust library where `LIBTORCH`, cargo and kotlinc are there.
 
 The repository holds only sources. `runtime/build.sh` downloads ExecuTorch into `runtime/third_party/` and writes
 `runtime/dist/<os>-<arch>/libpte_runtime.{dylib,so}` (with CoreML on macOS), `libaoti_runtime.{dylib,so}` (when
