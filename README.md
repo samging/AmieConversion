@@ -12,12 +12,12 @@ and exposes both to the JVM as a Kotlin library.
 ```
 model.onnx ──AOTI4onnx──▶ program.pt2 ──pt2Topte────▶ model.pte + model.ptd ──▶ libpte_runtime (ExecuTorch)  ─┐
      │                    (ExportedProgram)  └─pt2ToMlmodel─▶ model.mlpackage ──▶ libpte_runtime (CoreML, macOS) ├─▶ kotlin/ (library)
-     └──AOTI4onnx --format aoti──▶ compiled.pt2 ─────────────────────────────▶ libaoti_runtime (libtorch)     ─┘
+     └──AOTI4onnx (--aoti) ───▶ compiled.pt2 ─────────────────────────────▶ libaoti_runtime (libtorch)     ─┘
 ```
 
 | Part | What it is | Runs in |
 |---|---|---|
-| `AOTI4onnx/` | ONNX → `torch.export` ExportedProgram (`--format aoti`: AOTInductor package) | `AOTI4onnx/.venv` |
+| `AOTI4onnx/` | ONNX → `torch.export` ExportedProgram (`convert.sh --aoti`: AOTInductor package) | `AOTI4onnx/.venv` |
 | `pt2Topte/` | ExportedProgram → ExecuTorch `.pte`, weights in a `.ptd` (XNNPACK or portable kernels) | `pt2Topte/.venv` |
 | `pt2ToMlmodel/` | ExportedProgram → CoreML `.mlpackage` (also `seqPipeline.sh`) | `pt2ToMlmodel/venv` |
 | `llm2pte/` | A causal language model's Hugging Face weights → ExecuTorch `.pte` with its KV cache inside, int4 linear layers on XNNPACK, no custom operators (optimum-executorch). For models whose ONNX is an ONNX Runtime GenAI build, which has no ONNX route | `llm2pte/.venv` |

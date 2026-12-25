@@ -9,7 +9,7 @@ CoreML `.mlpackage`.
                                         ▼
  model.onnx ──AOTI4onnx──▶ ExportedProgram .pt2 ──pt2Topte─────▶ model.pte + model.ptd ──▶ C++ runtime / Kotlin
      │                                    └────pt2ToMlmodel──▶ model.mlpackage (CoreML, macOS)
-     └──AOTI4onnx --format aoti──▶ AOTInductor .pt2 ──▶ libaoti_runtime (libtorch) / Kotlin
+     └──AOTI4onnx (--aoti) ───▶ AOTInductor .pt2 ──▶ libaoti_runtime (libtorch) / Kotlin
 ```
 
 ## At a glance
@@ -61,14 +61,15 @@ is used directly, so nothing is installed globally and no converter sees another
 
 ```sh
 AOTI4onnx/.venv/bin/python AOTI4onnx/onnx_aoti/onnx_aoti.py \
-    --input model.onnx --output program.pt2 --input-shape 1,3,224,224 [--dtype float32|float16|bfloat16]
+    --input model.onnx --output compiled.pt2 --program program.pt2 --input-shape 1,3,224,224 [--dtype float32|float16|bfloat16]
 ```
 
 The ONNX graph is converted to PyTorch (`onnx2pytorch`, plus the checked op handlers in `onnx_op_handler.py`),
 exported with `torch.export`, and saved. The input and output shapes are stored inside the archive as
 `model_meta.json`. Supported: single-output models with static shapes. Not supported: ops whose output shape
 depends on values (`NonZero`, `Unique`, `NonMaxSuppression`, `Loop`, `If`). `AOTI4onnx/onnx_aoti/documentation.html`
-has the details, and `--format aoti` compiles an AOTInductor package instead.
+has the details. `--output` is the compiled AOTInductor package, `--program` the ExportedProgram; `convert.sh` writes a program without
+compiling (`amieconv.export`).
 
 ### ExportedProgram `.pt2` → ExecuTorch `.pte` + `.ptd` (pt2Topte)
 

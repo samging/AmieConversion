@@ -44,49 +44,40 @@ updateConfigFile() {
 
 
 moveMoreFiles() {
-        # Helper for `moveFunction`
+        # Helper for `moveFunction`. Copied, not moved: a converter's script installs the requirements.txt beside it
         # $1: directory to create for extra files
         # $2: primary script source path
         # $3: primary script destination path
-        # $4+: additional files/directories to move into $1
-        local allParams=("$@")
-
-        local makeDirectory="${allParams[0]:-}"
-        local unModifPath="${allParams[1]:-}"
-        local toModifPath="${allParams[2]:-}"
-        local otherPaths=("${allParams[@]:3}")
+        # $4+: additional files/directories to copy into $1
+        local makeDirectory="$1" unModifPath="$2" toModifPath="$3"
+        shift 3
 
         mkdir -p "$makeDirectory"
-        mv "$unModifPath" "$toModifPath"
+        cp "$unModifPath" "$toModifPath"
 
-        for param in "${otherPaths[@]}"; do
-                mv "$param" "$makeDirectory/"
+        local param
+        for param in "$@"; do
+                cp -R "$param" "$makeDirectory/"
         done
 }
 
 moveFunction() {
   #python3 "$CURRENT/updateGlobalPaths.py" --parameter "$1" --childKey install_script --parentKey AOTI4onnx
 
-  mkdir -p $SCRIPTS_PATH/$NCONV_A && mv "$CURRENT/$NCONV_A/downloadNCONV_A.sh" "$SCRIPTS_PATH/downloadNCONV_A.sh"
-  
-  #script B
-  moveMoreFiles $SCRIPTS_PATH/$NCONV_B \
-	  $CURRENT/$NCONV_B/downloadNCONV_B.sh \
-	  $SCRIPTS_PATH/downloadNCONV_B.sh \
-	  $CURRENT/requirements.txt
-
-
-  
-  mkdir -p $SCRIPTS_PATH/$NCONV_C && mv "$CURRENT/$NCONV_C/downloadNCONV_C.sh" "$SCRIPTS_PATH/downloadNCONV_C.sh"
-
+  local name script
+  for name in "$NCONV_A:downloadNCONV_A.sh" "$NCONV_B:downloadNCONV_B.sh" "$NCONV_C:downloadNCONV_C.sh"; do
+    script="${name#*:}"
+    name="${name%%:*}"
+    moveMoreFiles "$SCRIPTS_PATH/$name" "$CURRENT/$name/$script" "$SCRIPTS_PATH/$script" "$CURRENT/$name/requirements.txt"
+  done
 }
 
 moveFunction
 
 useInstaller() {
-  /Users/samuel/GitHubRepository/AmieCli/amie/Installer/parseRequireFiles2.sh $1
+  bash "$CURRENT/../Installer/parseRequireFiles2.sh" "$1"
 }
 
-useInstaller $CURRENT/$NCONV_A/installer.txt
-useInstaller $CURRENT/$NCONV_B/installer.txt
-useInstaller $CURRENT/$NCONV_C/installer.txt
+useInstaller "$CURRENT/$NCONV_A/installer.txt"
+useInstaller "$CURRENT/$NCONV_B/installer.txt"
+useInstaller "$CURRENT/$NCONV_C/installer.txt"

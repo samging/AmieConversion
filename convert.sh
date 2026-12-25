@@ -56,10 +56,30 @@ run_in() {
 }
 
 onnx_to_program() {
-    local format=program
-    [[ -n "$aoti" ]] && format=aoti
-    run_in AOTI4onnx onnx_aoti/onnx_aoti.py --format "$format" --input "$1" --output "$2" \
-        ${shape:+--input-shape "$shape"} >&2
+    if [[ -n "$aoti" ]]; then
+        run_in AOTI4onnx onnx_aoti/onnx_aoti.py --input "$1" --output "$2" ${shape:+--input-shape "$shape"} >&2
+        return
+    fi
+    # The export amie makes (amieconv): no compiler is needed for a program
+    run_in AOTI4onnx -c '
+import sys
+root, source, output, shape = sys.argv[1:]
+sys.path[:0] = [root, root + "/AOTI4onnx/onnx_aoti"]
+import onnx
+from amieconv.export import onnx_to_program
+graph = onnx.load(source, load_external_data=False).graph
+weights = {t.name for t in graph.initializer}
+inputs = []
+for i in graph.input:
+    if i.name in weights:
+        continue
+    t = i.type.tensor_type
+    kind = onnx.TensorProto.DataType.Name(t.elem_type).lower()
+    kind = {"float": "float32", "double": "float64"}.get(kind, kind)
+    dims = [int(d) for d in shape.split(",") if d.strip()] if shape and not inputs else [d.dim_value if d.dim_value > 0 else 1 for d in t.shape.dim]
+    inputs.append({"name": i.name, "dtype": "float32" if kind == "float16" else kind, "shape": dims})
+onnx_to_program(source, output, inputs)
+' "$root" "$1" "$2" "$shape" >&2
 }
 
 program_to_pte() {
