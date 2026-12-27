@@ -34,11 +34,12 @@ public class ExecuTorchRuntime private constructor(private val native: NativeRun
     public val libraryPath: Path get() = native.libraryPath
 
     /**
-     * Loads a .pte program with the .ptd files holding its weights. With no [ptd] given, a `<name>.ptd` next
-     * to the .pte is used if there is one, which is where pt2Topte writes it.
+     * Loads a .pte program with the .ptd files holding its weights, which are mapped, not read: a weight the
+     * runtime repacks is let go once it did. With no [given], those next to the .pte are used ([weightsOf]).
      */
-    public fun load(pte: Path, ptd: List<Path> = emptyList()): Model {
+    public fun load(pte: Path, given: List<Path> = emptyList()): Model {
         require(Files.isRegularFile(pte)) { "no .pte at $pte" }
+        val ptd = given.ifEmpty { weightsOf(pte) }
         ptd.forEach { require(Files.isRegularFile(it)) { "no .ptd at $it" } }
         val handle = Arena.ofConfined().use { arena ->
             val paths = arena.allocate(ADDRESS, maxOf(ptd.size, 1).toLong())
@@ -55,6 +56,12 @@ public class ExecuTorchRuntime private constructor(private val native: NativeRun
 
     public companion object {
         private val loaded = ConcurrentHashMap<Path, ExecuTorchRuntime>()
+
+        /** The weights a converter left beside [pte]: `<name>.ptd`, and a big model's next ones, `<name>.1.ptd`, `<name>.2.ptd`... */
+        public fun weightsOf(pte: Path): List<Path> {
+            val name = pte.fileName.toString().substringBeforeLast('.')
+            return generateSequence(0) { it + 1 }.map { pte.resolveSibling(if (it == 0) "$name.ptd" else "$name.$it.ptd") }.takeWhile { Files.isRegularFile(it) }.toList()
+        }
 
         /** The runtime library at [library]. */
         public fun load(library: Path): ExecuTorchRuntime {

@@ -68,3 +68,43 @@ models up to about 1.5B parameters convert; from 1.5B up they need more (how muc
 Families: Qwen2.5, Qwen3, SmolLM2 (360M and up), TinyLlama / Llama-architecture, OLMo-2 and GPT-NeoX (Pythia) work. GPT-2 and
 LFM2 do not export. Llama 3.2 and Gemma 3 (gated) and the bigger models are likely to work with more RAM (the same
 architectures as the supported ones: Qwen2.5, Qwen3, SmolLM, Phi) but did not convert here.
+
+GGUF MODELS: 38 of 54 convert (.gguf -> .pt2 -> .pte) and answer as llama.cpp does on the same file, December 2026
+  ggml-org-dev/tinygemma3-GGUF                                   gemma3        38M    2:11   cosine to llama.cpp 0.9992, next token 9/9
+  DevQuasar/google.gemma-3-270m-GGUF                             gemma3       268M    4:13   cosine to llama.cpp 0.9983, next token 9/9
+  mwashington4/wren-270m-ok-cpt                                  gemma3       268M   12:27   cosine to llama.cpp 0.9883, next token 8/9
+  osazain/ryde-copilot-270m-v2-gguf                              gemma3       268M   11:14   cosine to llama.cpp 0.9965, next token 8/9
+  pvlj/functiongamma-270m-intent-extractor                       gemma3       268M    4:07   cosine to llama.cpp 0.9944, next token 8/9
+  shebxyd/gemma-3-270m-muda-rag-gguf                             gemma3       268M   11:17   cosine to llama.cpp 0.9982, next token 8/9
+  sweetpapa/anti-phish-gemma-3-270m-test1                        gemma3       268M    7:31   cosine to llama.cpp 0.9929, next token 8/9
+  unsloth/functiongemma-270m-it-GGUF                             gemma3       268M    6:36   cosine to llama.cpp 0.9944, next token 8/9
+  unsloth/gemma-3-270m-it-GGUF                                   gemma3       268M    4:16   cosine to llama.cpp 0.9918, next token 9/9
+  victor/functiongemma-agent-gguf                                gemma3       268M    6:29   cosine to llama.cpp 0.9965, next token 7/9
+  matrixportalx/gemma-3-270m-it-tr-GGUF                          gemma3       268M    7:17   cosine to llama.cpp 0.9906, next token 9/9
+  oyekamal/molde-tiny                                            gemma3       268M    7:27   cosine to llama.cpp 0.9934, next token 9/9
+  QuantFactory/gemma-3-270m-it-GGUF                              gemma3       436M    6:46   cosine to llama.cpp 0.9906, next token 9/9
+  ggml-org/gemma-3-1b-it-GGUF                                    gemma3      1000M   12:49   cosine to llama.cpp 0.9975, next token 9/9
+  lmstudio-community/gemma-3-1B-it-qat-GGUF                      gemma3      1000M    8:39   cosine to llama.cpp 0.9984, next token 8/9
+  afrideva/Tinystories-gpt-0.1-3m-GGUF                           gpt2           7M    2:01   cosine to llama.cpp 1.0000, next token 8/9
+  PrunaAI/gpt2-GGUF-smashed                                      gpt2         163M    3:22   cosine to llama.cpp 1.0000, next token 6/9
+  QuantFactory/gpt2-GGUF                                         gpt2         163M    2:54   cosine to llama.cpp 1.0000, next token 6/9
+  ggml-org/tiny-llamas                                           llama         24M    1:15   cosine to llama.cpp 0.9989, next token 8/9
+  QuantFactory/SmolLM-135M-GGUF                                  llama        135M    6:15   cosine to llama.cpp 0.9993, next token 9/9
+  bartowski/SmolLM2-135M-Instruct-GGUF                           llama        135M    8:27   cosine to llama.cpp 0.9987, next token 8/9
+  nisten/Biggie-SmoLlm-0.15B-Base                                llama        152M   14:45   cosine to llama.cpp 0.9926, next token 8/9
+  HuggingFaceTB/SmolLM2-360M-Instruct-GGUF                       llama        362M    7:47   cosine to llama.cpp 0.9929, next token 9/9
+  dcostenco/smollm2-360m-aac-watch                               llama        362M   11:41   cosine to llama.cpp 0.9984, next token 8/9
+  bartowski/Llama-3.2-1B-Instruct-GGUF                           llama       1236M    3:32   cosine to llama.cpp 0.9973, next token 7/9
+  Qwen/Qwen2-0.5B-Instruct-GGUF                                  qwen2        494M    4:22   cosine to llama.cpp 0.9978, next token 9/9
+  bartowski/Qwen2.5-0.5B-Instruct-GGUF                           qwen2        494M    4:45   cosine to llama.cpp 0.9923, next token 7/9
+  unsloth/Qwen2.5-Coder-0.5B-Instruct-GGUF                       qwen2        494M    4:18   cosine to llama.cpp 0.9992, next token 9/9
+  Qwen/Qwen2.5-0.5B-Instruct-GGUF                                qwen2        630M    4:01   cosine to llama.cpp 0.9949, next token 8/9
+  Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF                          qwen2        630M    5:34   cosine to llama.cpp 0.9995, next token 8/9
+  pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf                             qwen3        294M   10:03   cosine to llama.cpp 0.9998, next token 6/9
+  mradermacher/Qwen3-0.6B-Base-GGUF                              qwen3        596M    5:05   cosine to llama.cpp 0.9920, next token 8/9
+  unsloth/Qwen3-0.6B-GGUF                                        qwen3        596M    5:39   cosine to llama.cpp 0.9945, next token 7/9
+  geoffmunn/Qwen3-0.6B-f16                                       qwen3        752M    5:11   cosine to llama.cpp 0.9945, next token 7/9
+  ggml-org/Qwen3-0.6B-GGUF                                       qwen3        752M   10:42   cosine to llama.cpp 0.9945, next token 7/9
+  mradermacher/Qwen3Guard-Gen-0.6B-GGUF                          qwen3        752M    5:30   cosine to llama.cpp 0.9906, next token 9/9
+  tensorblock/tiny-random-stablelm-GGUF                          stablelm      35M    1:33   cosine to llama.cpp 0.9997, next token 8/9
+  tensorblock/tiny-random-starcoder2-GGUF                        starcoder2   123M    1:11   cosine to llama.cpp 0.9990, next token 9/9

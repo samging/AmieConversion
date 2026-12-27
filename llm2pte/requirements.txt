@@ -4,3 +4,5 @@ executorch==1.2.0
 torch==2.11.0
 transformers
 optimum-executorch
+# Reads a .gguf, whose model takes the same way (amieconv/ggufs.py)
+gguf

@@ -11,6 +11,9 @@ import kotlin.math.sqrt
 /** A language model's weights as downloaded: the snapshot's folder and the commit it is */
 public data class LlmSource(val repo: String, val path: Path, val revision: String)
 
+/** A .gguf unpacked: the [source] an export takes, the architecture its header names, its parameters and how most of them are kept ("Q8_0") */
+public data class GgufSource(val source: LlmSource, val architecture: String, val parameters: Long, val quantization: String)
+
 /**
  * A language model as an ExecuTorch program: `forward(input_ids [1, n], cache_position [n])`, [maxSeqLen] tokens kept.
  * A [fast] one uses ExecuTorch's LLM kernels (custom_sdpa, update_cache) and int8 embeddings: the runtime has them
@@ -45,6 +48,39 @@ public class LanguageModels(private val layout: ConverterLayout) {
         ) as Map<String, Any?>
         if (!Files.isRegularFile(output)) throw ConversionException("llm2pte finished but wrote nothing at $output")
         return LlmProgram(output, (r["ptd"] as List<*>).map { Path.of(it as String) }, (r["max_seq_len"] as Number).toInt(), r["qlinear"] as String, (r["seconds"] as Number).toDouble())
+    }
+
+    /**
+     * [gguf] (llama.cpp's file) as the source [export] and [reference] take: its config, tokenizer and weights written to
+     * [folder], which is the caller's to delete. Refused (ConversionException) for an architecture or a tokenizer not known
+     */
+    public fun unpack(gguf: Path, folder: Path): GgufSource {
+        requireEnv()
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call("amieconv.llm", "unpack", mapOf("source" to gguf, "folder" to folder), Duration.ofMinutes(30)) as Map<String, Any?>
+        return GgufSource(LlmSource(gguf.fileName.toString(), Path.of(r["path"] as String), "-"), r["architecture"] as String, (r["parameters"] as Number).toLong(), r["quantization"] as String)
+    }
+
+    /** [source] as [output], the ExportedProgram (.pt2) a .pte is lowered from ([lower]), with [maxSeqLen] tokens of cache; the seconds it took */
+    public fun exportProgram(source: LlmSource, output: Path, maxSeqLen: Int = 1024, qlinear: String? = "8da8w"): Double {
+        requireEnv()
+        require(output.toString().endsWith(".pt2")) { "$output is no .pt2" }
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call(
+            "amieconv.llm", "export",
+            mapOf("source" to source.path, "output" to output, "max_seq_len" to maxSeqLen, "qlinear" to qlinear), Duration.ofHours(2),
+        ) as Map<String, Any?>
+        if (!Files.isRegularFile(output)) throw ConversionException("llm2pte finished but wrote nothing at $output")
+        return (r["seconds"] as Number).toDouble()
+    }
+
+    /** [program], a .pt2 of [exportProgram], as [output] (a .pte): the files written, the .pte first */
+    public fun lower(program: Path, output: Path): List<Path> {
+        requireEnv()
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call("amieconv.llm", "lower", mapOf("source" to program, "output" to output), Duration.ofHours(2)) as Map<String, Any?>
+        if (!Files.isRegularFile(output)) throw ConversionException("llm2pte finished but wrote nothing at $output")
+        return listOf(output) + (r["ptd"] as List<*>).map { Path.of(it as String) }
     }
 
     /** The original model on [text], in float32 */

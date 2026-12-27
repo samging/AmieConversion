@@ -151,4 +151,18 @@ class RuntimesTest {
         }
         assertFailsWith<IllegalArgumentException> { pipeline.load(onnx) }
     }
+
+    @Test
+    fun `a program's weights are its ptd and the numbered ones after it`() {
+        val dir = java.nio.file.Files.createTempDirectory("ptd")
+        try {
+            val pte = dir.resolve("m.pte")
+            assertEquals(emptyList(), modelrt.runtime.ExecuTorchRuntime.weightsOf(pte))
+            // A gap ends them, and another model's are not its own
+            for (name in listOf("m.ptd", "m.1.ptd", "m.2.ptd", "m.4.ptd", "m2.ptd")) java.nio.file.Files.createFile(dir.resolve(name))
+            assertEquals(listOf("m.ptd", "m.1.ptd", "m.2.ptd"), modelrt.runtime.ExecuTorchRuntime.weightsOf(pte).map { it.fileName.toString() })
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

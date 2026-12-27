@@ -22,6 +22,7 @@ CoreML `.mlpackage`.
 | `.onnx` | AOTInductor `.pt2` | `./convert.sh model.onnx compiled.pt2 --aoti --shape 1,3,224,224` | AOTI4onnx |
 | ExportedProgram `.pt2` | `.pte` + `.ptd` | `./convert.sh program.pt2 model.pte` | pt2Topte |
 | ExportedProgram `.pt2` | `.mlpackage` | `./convert.sh program.pt2 model.mlpackage` | pt2ToMlmodel |
+| language model `.gguf` | ExportedProgram `.pt2`, `.pte` | Kotlin: `pipeline.languageModels` (`unpack`, `exportProgram`, `lower`) | llm2pte |
 | PyTorch model | ExportedProgram `.pt2` | `torch.export.save(torch.export.export(model, example_inputs), "program.pt2")` | your own code |
 | `.pte` (+ `.ptd`) | outputs | `runtime/dist/<os>-<arch>/pte_run model.pte model.ptd`, or Kotlin | C++ runtime |
 | `.mlpackage` | outputs | Kotlin: `pipeline.loadCoreML(path)` | CoreML runtime (macOS) |
@@ -111,7 +112,8 @@ Use torch 2.11 (any of the converter environments has it), so pt2Topte and pt2To
 | Kotlin | `pipeline.loadPte(Path.of("model.pte"), listOf(Path.of("model.ptd")))`, see the README |
 | Python | `(source pt2Topte/.venv/bin/activate && python pt2Topte/runtime.py model.pte model.ptd)` |
 
-If no `.ptd` is given, the runtime loads `<name>.ptd` from next to the `.pte` when that file exists.
+If no `.ptd` is given, the Kotlin library loads `<name>.ptd` and `<name>.1.ptd`, `<name>.2.ptd`... from next to the `.pte`, as many
+as there are; the C++ runtime `<name>.ptd`.
 
 ## The same conversions from Kotlin
 
@@ -137,6 +139,7 @@ is refused before Python converts anything. Every result is cached by content in
 | written where you keep models | `pipeline.writePte(source, output, shapes, backend)`, `writeMlpackage`, `writeAoti`, `writeProgram`: the last step written to `output` and not cached (the ExportedProgram before it is) |
 | a conversion checked | `pipeline.verify(source, model, shapes)`: against ONNX Runtime (ONNX) or PyTorch (`.pt2`, TorchScript) |
 | language model → `.pte` | `pipeline.languageModels`: `download(repo)`, `export(source, output, maxSeqLen, qlinear)`, `reference(source)`, and `LanguageModels.check(logits, reference)`: cosine at least 0.95 to the float32 original and the same next token among its best 5. The program's `forward(input_ids [1, n], cache_position [n])` keeps its cache between runs. HF_TOKEN for a gated repo |
+| language model `.gguf` → `.pt2` → `.pte` | `languageModels.unpack(gguf, folder)`: its config, tokenizer and weights as a source, with its architecture and parameters; `exportProgram(source, "m.pt2", maxSeqLen, qlinear)`; `lower("m.pt2", "m.pte")`. Architectures: llama, mistral, qwen2, qwen3, gemma2, gemma3, phi3, gpt2, starcoder2, stablelm and others transformers builds as a causal language model |
 
 `inputShape` (a `LongArray`) is still taken for a single-input model: it pins the first input.
 

@@ -20,7 +20,7 @@ model.onnx ──AOTI4onnx──▶ program.pt2 ──pt2Topte────▶ mo
 | `AOTI4onnx/` | ONNX → `torch.export` ExportedProgram (`convert.sh --aoti`: AOTInductor package) | `AOTI4onnx/.venv` |
 | `pt2Topte/` | ExportedProgram → ExecuTorch `.pte`, weights in a `.ptd` (XNNPACK or portable kernels) | `pt2Topte/.venv` |
 | `pt2ToMlmodel/` | ExportedProgram → CoreML `.mlpackage` (also `seqPipeline.sh`) | `pt2ToMlmodel/venv` |
-| `llm2pte/` | A causal language model's Hugging Face weights → ExecuTorch `.pte` with its KV cache inside, int4 linear layers on XNNPACK, no custom operators (optimum-executorch). For models whose ONNX is an ONNX Runtime GenAI build, which has no ONNX route | `llm2pte/.venv` |
+| `llm2pte/` | A causal language model's Hugging Face weights → ExecuTorch `.pte` with its KV cache inside, int4 linear layers on XNNPACK, no custom operators (optimum-executorch). For models whose ONNX is an ONNX Runtime GenAI build, which has no ONNX route. A `.gguf` takes it too: unpacked to those weights, then `.pt2`, then `.pte` | `llm2pte/.venv` |
 | `runtime/` | `libpte_runtime`: ExecuTorch 1.2 built from source (XNNPACK, the optimized kernels, and the LLM and quantized kernels language models use), linked statically, behind `pte_runtime.h`; on macOS also CoreML, behind `coreml_runtime.h`. `libaoti_runtime`: AOTInductor packages on libtorch, behind `aoti_runtime.h` | native |
 | `amieconv/` | AmieConversion's own Python: digests models, and calls the three converters **as libraries**, through one long-lived worker per environment (`worker.py`, JSON over stdin/stdout). The converters only convert; nothing here decides | each converter's env |
 | `kotlin/` | The `modelrt` library: digest, rules and plan, conversions, checks, tensors and models on the C API, a content-addressed cache | JVM 22+ |
@@ -186,7 +186,8 @@ can't clash with other native libraries in the same process. Any language with a
 library does so through `java.lang.foreign`. `cmake --install runtime/build --prefix <dir>` installs the library,
 the header and `pte_run`.
 
-A `.pte` loaded without a `.ptd` picks up `<name>.ptd` next to it. An XNNPACK program whose weights are missing is
+A `.pte` loaded without a `.ptd` picks up `<name>.ptd` next to it, and `<name>.1.ptd`, `<name>.2.ptd`... of a language model past 1 GB.
+While a `.pte` is made its weights are on the disk, not in memory (`amieconv/paged.py`). An XNNPACK program whose weights are missing is
 refused with a message, because ExecuTorch's XNNPACK delegate would otherwise dereference a null pointer.
 
 ## Converter tests

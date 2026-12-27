@@ -2,15 +2,18 @@
 
 Each converter is imported from its own directory as the module `main` (the worker of its environment puts that
 directory on sys.path) and called as a library. The program's model_meta.json (its inputs' names and shapes) is
-written beside a .pte as `<name>.meta.json`, since a .pte has no names of its own.
+written beside a .pte as `<name>.meta.json`, since a .pte has no names of its own. While a .pte is made its weights are
+on disk, not in memory ([paged]).
 """
 import importlib
 import json
+import shutil
 import time
 import zipfile
 from pathlib import Path
 
 from amieconv.digest import META_NAME
+from amieconv.paged import paged
 
 
 def _converter():
@@ -26,7 +29,12 @@ def meta_of(program: str) -> dict | None:
 def program_to_pte(program: str, output: str, backend: str = "xnnpack", external_weights: bool = True) -> dict:
     started = time.time()
     out = Path(output)
-    result = _converter().convert(Path(program), out, backend=backend, external_weights=external_weights)
+    pages = out.parent / f".pages-{out.stem}"
+    try:
+        with paged(pages):
+            result = _converter().convert(Path(program), out, backend=backend, external_weights=external_weights)
+    finally:
+        shutil.rmtree(pages, ignore_errors=True)
     meta = meta_of(program)
     if meta is not None:
         out.with_suffix(".meta.json").write_text(json.dumps(meta))

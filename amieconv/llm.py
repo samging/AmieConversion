@@ -9,6 +9,9 @@ to XNNPACK, its embeddings int8. With [fast] (the default) attention and the cac
 (runtime/CMakeLists.txt: EXECUTORCH_BUILD_KERNELS_LLM, EXECUTORCH_BUILD_KERNELS_QUANTIZED); without, only standard
 operators, five times slower on a 0.6B model.
 
+A .gguf (llama.cpp's file) goes in by [unpack], which writes it as such a snapshot (ggufs.py); [export] to a .pt2 and [lower]
+from it to a .pte are the same export in two steps, with the ExportedProgram kept between.
+
 Its method `forward(input_ids [1, n], cache_position [n])` reads n tokens at those positions and answers logits.
 `reference` answers the original model's logits in float32 for the check, which belongs to the caller.
 
@@ -17,7 +20,8 @@ weights are read from the snapshot's safetensors shards one decoder layer at a t
 quantizes each layer as soon as it is read, so only one layer is ever in full precision beside the quantized rest (a
 model takes about 1 byte a parameter, not 4), and a big matrix (the embeddings, the head) a few thousand rows at a time
 ([_chunked_quantization]: the same numbers, a chunk's temporaries); the reference reads each layer's weights just before the layer runs and
-lets them go after. The lowering to XNNPACK still holds the whole quantized program.
+lets them go after. The export is traced with no weights at all ([_Fake]); the lowering to XNNPACK has them on disk, and
+writes them to .ptd files, which the runtime maps rather than reads ([paged]).
 """
 
 import os
@@ -276,8 +280,9 @@ class _Fake:
                 return model
         return Loader
 
-    def materialize(self, program) -> int:
-        """[program]'s fake weights replaced by real ones, a module at a time; how many tensors were replaced"""
+    def materialize(self, program, keep=lambda value: value) -> int:
+        """[program]'s fake weights replaced by real ones, a module at a time, each as [keep] gives it back (paged.Pages.tensor);
+        how many tensors were replaced"""
         import gc
         import torch
         from torch._subclasses.fake_tensor import is_fake
@@ -296,7 +301,7 @@ class _Fake:
                 path, local = (name.split(".parametrizations.", 1)[0], "parametrizations." + name.split(".parametrizations.", 1)[1]) \
                     if ".parametrizations." in name else name.rsplit(".", 1)
                 wanted.setdefault(path, []).append((store, key, local))
-        done = 0
+        done = collected = 0
         for path, places in wanted.items():
             real = self._real(stream, path)
             for store, key, local in places:
@@ -304,10 +309,13 @@ class _Fake:
                 old = store[key]
                 if tuple(old.shape) != tuple(value.shape) or old.dtype != value.dtype:
                     raise ValueError(f"{key}: the real weight is {tuple(value.shape)} {value.dtype}, the traced one {tuple(old.shape)} {old.dtype}")
+                value = keep(value)
                 store[key] = torch.nn.Parameter(value, requires_grad=False) if isinstance(old, torch.nn.Parameter) else value
                 done += 1
             del real
-            gc.collect()
+            if done - collected > 200:  # each walks the whole program, a third of a second
+                collected = done
+                gc.collect()
         return done
 
     def _real(self, stream: "_Streamed", path: str) -> dict:
@@ -353,21 +361,15 @@ def _path_of(model, module) -> str:
     return next(n for n, m in model.named_modules() if m is module)
 
 
-def export(source: str, output: str, max_seq_len: int = 1024, qlinear: str | None = "8da4w", fast: bool = True,
-           streamed: bool = True, fake: bool = False) -> dict:
-    """[source] (a downloaded snapshot) as [output] (.pte); what the program says of itself and the files it wrote.
-    Streamed, in a process of its own (this Python, `-c`, its arguments and answer as JSON files beside the output):
-    what the export held (torch keeps what it freed) goes back to the system when it ends, so the reference that comes
-    next starts from nothing, and the worker's peak is the larger of the two, not their sum."""
-    args = dict(source=source, output=output, max_seq_len=max_seq_len, qlinear=qlinear, fast=fast, streamed=streamed, fake=fake)
-    if not streamed:
-        return _export(**args)
+def _alone(step: str, beside: Path, **args) -> dict:
+    """[step] of this module in a process of its own (this Python, `-c`, its arguments and answer as JSON files beside
+    [beside]): what it held (torch keeps what it freed) goes back to the system when it ends, so the next step starts
+    from nothing and the peak is the largest of them, not their sum."""
     import json
     import subprocess
     import sys
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    asked, answered = out.with_name(f".{out.stem}.export-args.json"), out.with_name(f".{out.stem}.export-answer.json")
+    beside.parent.mkdir(parents=True, exist_ok=True)
+    asked, answered = beside.with_name(f".{beside.stem}.{step}-args.json"), beside.with_name(f".{beside.stem}.{step}-answer.json")
     asked.write_text(json.dumps(args))
     answered.unlink(missing_ok=True)
     home = str(Path(__file__).resolve().parent.parent)
@@ -377,28 +379,140 @@ def export(source: str, output: str, max_seq_len: int = 1024, qlinear: str | Non
         "from amieconv import llm\n"
         f"asked, answered = {str(asked)!r}, {str(answered)!r}\n"
         "try:\n"
-        "    answer = {'ok': llm._export(**json.load(open(asked)))}\n"
+        f"    answer = {{'ok': llm._{step}(**json.load(open(asked)))}}\n"
         "except BaseException as e:\n"
         "    answer = {'failed': f'{type(e).__name__}: {e}', 'trace': traceback.format_exc(limit=8)}\n"
         "json.dump(answer, open(answered, 'w'))\n"
     )
     try:
-        done = subprocess.run([sys.executable, "-I", "-c", code])
+        # flatc, which ExecuTorch runs by its name, is beside this Python
+        path = os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", os.defpath)])
+        done = subprocess.run([sys.executable, "-I", "-c", code], env={**os.environ, "PATH": path})
         if not answered.is_file():
-            raise RuntimeError(f"the export's process ended without an answer (exit code {done.returncode}: killed or crashed)")
+            raise RuntimeError(f"the {step}'s process ended without an answer (exit code {done.returncode}: killed or crashed)")
         answer = json.loads(answered.read_text())
     finally:
         asked.unlink(missing_ok=True)
         answered.unlink(missing_ok=True)
     if "ok" not in answer:
-        raise RuntimeError(f"the export failed: {answer['failed']}\n{answer.get('trace', '')}")
+        raise RuntimeError(f"the {step} failed: {answer['failed']}\n{answer.get('trace', '')}")
     return answer["ok"]
+
+
+def export(source: str, output: str, max_seq_len: int = 1024, qlinear: str | None = "8da4w", fast: bool = True,
+           streamed: bool = True, fake: bool = True) -> dict:
+    """[source] (a downloaded snapshot) as [output]: a .pte, what it says of itself and the files it wrote; or, named
+    .pt2, the ExportedProgram it is lowered from, which [lower] takes on. Streamed, each step in a process of its own
+    ([_alone]) with the weights on disk ([paged]): a .pte goes by a .pt2 beside it, removed once it is lowered."""
+    args = dict(source=source, output=output, max_seq_len=max_seq_len, qlinear=qlinear, fast=fast, streamed=streamed, fake=fake)
+    if not streamed:
+        return _export(**{**args, "fake": False})
+    out = Path(output)
+    if out.suffix == ".pt2":
+        return _alone("export", out, **args)
+    program = out.with_name(f".{out.stem}.export.pt2")
+    try:
+        said = _alone("export", program, **{**args, "output": str(program)})
+        made = lower(str(program), output)
+    finally:
+        program.unlink(missing_ok=True)
+    said.pop("pt2")
+    return {**said, **made, "seconds": round(said["seconds"] + made["seconds"], 1)}
+
+
+def unpack(source: str, folder: str) -> dict:
+    """[source], a .gguf, as the snapshot [export] and [reference] take ([ggufs]), in a process of its own"""
+    return _alone("unpack", Path(folder), source=source, folder=folder)
+
+
+def _unpack(source: str, folder: str) -> dict:
+    from amieconv import ggufs
+    return ggufs.unpack(source, folder)
+
+
+def lower(source: str, output: str) -> dict:
+    """[source], a .pt2 of [export], as [output] (.pte, its weights beside it as .ptd), in a process of its own"""
+    return _alone("lower", Path(output), source=source, output=output)
+
+
+class _Saved(Exception):
+    """Raised once the .pt2 is written, so that optimum doesn't go on to lower it"""
+
+
+def _save(programs: dict, metadata: dict, output: Path) -> None:
+    import json
+    import torch
+    program = next(iter(programs.values()))
+    made = output.with_name(f".{output.name}.part.pt2")
+    torch.export.save(program, str(made), extra_files={"constant_methods.json": json.dumps(metadata)})
+    made.replace(output)
+
+
+def _data(work: Path, out: Path) -> list:
+    """The weights an export wrote apart in [work], moved beside [out] and named for it; a program finds them by key"""
+    data = []
+    for ptd in sorted(work.glob("*.ptd")):
+        target = out.with_name(out.stem + ("" if not data else f".{len(data)}") + ".ptd")
+        ptd.replace(target)
+        data.append(str(target))
+    return data
+
+
+def _lower(source: str, output: str) -> dict:
+    import json
+    import torch
+    # The operators a program names must be there to read it: ExecuTorch's LLM kernels and torchao's
+    import executorch.extension.llm.custom_ops.custom_ops  # noqa: F401
+    import torchao.quantization  # noqa: F401
+    from executorch.backends.xnnpack.partition.xnnpack_partitioner import XnnpackPartitioner
+    from executorch.exir import EdgeCompileConfig, ExecutorchBackendConfig, to_edge_transform_and_lower
+    from executorch.exir.passes import MemoryPlanningPass
+    from optimum.executorch.passes.remove_padding_idx_embedding_pass import RemovePaddingIdxEmbeddingPass
+    from amieconv.paged import outside, paged, sharded
+    started = time.time()
+    out = Path(output)
+    work = out.parent / (".lower-" + out.stem)
+    shutil.rmtree(work, ignore_errors=True)
+    extra = {"constant_methods.json": ""}
+    try:
+        with paged(work / "pages"), sharded():
+            program = torch.export.load(source, extra_files=extra)
+            if not extra["constant_methods.json"]:
+                raise ValueError(f"{Path(source).name} is no language model's ExportedProgram: it has no constant_methods.json")
+            # As optimum's xnnpack recipe lowers it, its weights in .ptd files
+            made = to_edge_transform_and_lower(
+                {"forward": program}, partitioner=[XnnpackPartitioner()],
+                compile_config=EdgeCompileConfig(_check_ir_validity=False, _skip_dim_order=True),
+                constant_methods=json.loads(extra["constant_methods.json"]), transform_passes=[RemovePaddingIdxEmbeddingPass()],
+            )
+            del program
+            made = made.to_executorch(config=ExecutorchBackendConfig(
+                extract_delegate_segments=True, external_constants=outside, do_quant_fusion_and_const_prop=True,
+                memory_planning_pass=MemoryPlanningPass(alloc_graph_input=False)))
+            part = out.with_name(f".{out.name}.part")
+            with open(part, "wb") as f:
+                made.write_to_file(f)
+            part.replace(out)
+            made.write_tensor_data_to_file(str(work))
+        data = _data(work, out)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return {"pte": str(out), "ptd": data, "seconds": round(time.time() - started, 1)}
+
+
+def _kind(source: str) -> str:
+    """The model_type of the config of [source]"""
+    import json
+    config = Path(source) / "config.json"
+    return str(json.loads(config.read_text()).get("model_type")) if config.is_file() else ""
 
 
 def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fast: bool, streamed: bool, fake: bool = False) -> dict:
     from optimum.exporters.executorch import main_export
     from optimum.exporters.executorch.tasks import causal_lm
 
+    # GPT-2's attention isn't told the positions, which ExecuTorch's own kernels need: standard operators, slower
+    fast = fast and _kind(source) != "gpt2"
     out = Path(output)
     work = out.parent / (".llm-" + out.stem)
     shutil.rmtree(work, ignore_errors=True)
@@ -428,7 +542,21 @@ def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fas
             # Loaded and quantized a layer at a time, so optimum's own quantization after the load has nothing to do
             causal_lm.AutoModelForCausalLM = _streamed_loader(qlinear, kwargs.get("qembedding"))
             causal_lm.quantize_model_ = lambda *a, **k: None
+        if out.suffix == ".pt2":
+            def save(programs, *a, constant_methods=None, **k):
+                from amieconv.paged import paged
+                with paged(work / "pages") as pages:
+                    if fake:
+                        for program in programs.values():
+                            tracer.materialize(program, pages.tensor)
+                    _save(programs, constant_methods, out)
+                raise _Saved
+            xnnpack.to_edge_transform_and_lower = save
         main_export(source, task="text-generation", recipe="xnnpack", output_dir=str(work), **kwargs)
+    except _Saved:
+        shutil.rmtree(work, ignore_errors=True)
+        return {"pt2": str(out), "max_seq_len": max_seq_len, "qlinear": qlinear or "none", "fast": fast, "streamed": streamed,
+                "fake": fake, "seconds": round(time.time() - started, 1)}
     except BaseException:
         # A failed export (a full disk, a model it can't trace) leaves nothing behind
         shutil.rmtree(work, ignore_errors=True)
@@ -438,12 +566,7 @@ def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fas
         xnnpack.to_edge_transform_and_lower = saved_lower
     pte = next(work.glob("*.pte"))
     pte.replace(out)
-    data = []
-    for ptd in sorted(work.glob("*.ptd")):
-        # Named for the program it belongs to; the program finds its weights by key, not by file name
-        target = out.with_name(out.stem + ("" if len(data) == 0 else f".{len(data)}") + ".ptd")
-        ptd.replace(target)
-        data.append(str(target))
+    data = _data(work, out)
     shutil.rmtree(work, ignore_errors=True)
     return {"pte": str(out), "ptd": data, "max_seq_len": max_seq_len, "qlinear": qlinear or "none", "fast": fast,
             "streamed": streamed, "fake": fake, "seconds": round(time.time() - started, 1)}
@@ -456,7 +579,8 @@ def reference(source: str, text: str, streamed: bool = True) -> dict:
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(source)
-    ids = tokenizer(text, add_special_tokens=False)["input_ids"]
+    # With the start token a model of its kind reads first: without it Gemma's own answers are noise, and nothing to check by
+    ids = tokenizer(text)["input_ids"]
     if streamed:
         model = _empty(source, AutoConfig.from_pretrained(source))
         stream = _Streamed(source, model)
