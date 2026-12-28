@@ -23,6 +23,9 @@ public data class LlmProgram(val pte: Path, val ptd: List<Path>, val maxSeqLen: 
 /** The original model's answer to a text: its token ids and the logits after the last of them, in float32 */
 public data class LlmReference(val ids: LongArray, val logits: FloatArray)
 
+/** What a model of two halves (T5) wrote of a text: the [ids] it read, the tokens [written] so far and the logits after the last of them */
+public data class PairReference(val ids: LongArray, val written: LongArray, val logits: FloatArray)
+
 /**
  * Causal language models from their Hugging Face weights to ExecuTorch, in llm2pte's environment ([amieconv.llm]):
  * [download], [export], and the [check] of a program against [reference]. An ONNX Runtime GenAI build can't take the
@@ -59,6 +62,69 @@ public class LanguageModels(private val layout: ConverterLayout) {
         @Suppress("UNCHECKED_CAST")
         val r = layout.llmEnv.worker.call("amieconv.llm", "unpack", mapOf("source" to gguf, "folder" to folder), Duration.ofMinutes(30)) as Map<String, Any?>
         return GgufSource(LlmSource(gguf.fileName.toString(), Path.of(r["path"] as String), "-"), r["architecture"] as String, (r["parameters"] as Number).toLong(), r["quantization"] as String)
+    }
+
+    /** The kind of [gguf], a projector (the "mmproj" beside a GGUF that reads pictures), and whether [unpackPictures] reads it */
+    public fun projector(gguf: Path): Pair<String, Boolean> {
+        requireEnv()
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call("amieconv.pictures", "projector", mapOf("source" to gguf), Duration.ofMinutes(5)) as Map<String, Any?>
+        return r["kind"] as String to (r["read"] as Boolean)
+    }
+
+    /** [gguf] and its [projector] as one source that reads pictures, for [exportPictures] and [referencePictures], in [folder] */
+    public fun unpackPictures(gguf: Path, projector: Path, folder: Path): GgufSource {
+        requireEnv()
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call("amieconv.llm", "unpack_pictures", mapOf("source" to gguf, "projector" to projector, "folder" to folder), Duration.ofMinutes(30)) as Map<String, Any?>
+        return GgufSource(LlmSource(gguf.fileName.toString(), Path.of(r["path"] as String), "-"), r["architecture"] as String, (r["parameters"] as Number).toLong(), r["quantization"] as String)
+    }
+
+    /**
+     * [source] as [output], a .pte of three methods: `vision_encoder(pixels [1, 3, side, side])`, `token_embedding(ids [1, n])` and
+     * `text_decoder(embeddings [1, n, width], positions [n])`, with [maxSeqLen] tokens of cache
+     */
+    public fun exportPictures(source: LlmSource, output: Path, maxSeqLen: Int, qlinear: String = "8da8w"): LlmProgram {
+        requireEnv()
+        output.toAbsolutePath().parent?.let { Files.createDirectories(it) }
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call(
+            "amieconv.llm", "export_pictures", mapOf("source" to source.path, "output" to output, "max_seq_len" to maxSeqLen, "qlinear" to qlinear), Duration.ofHours(2),
+        ) as Map<String, Any?>
+        if (!Files.isRegularFile(output)) throw ConversionException("llm2pte finished but wrote nothing at $output")
+        return LlmProgram(output, emptyList(), maxSeqLen, qlinear, (r["seconds"] as Number).toDouble())
+    }
+
+    /** The original on one tile, whose numbers it writes to [pixels] (float32, 3 x side x side), and [text] about it */
+    public fun referencePictures(source: LlmSource, text: String, pixels: Path): LlmReference {
+        requireEnv()
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call("amieconv.llm", "reference_pictures", mapOf("source" to source.path, "text" to text, "pixels" to pixels), Duration.ofMinutes(30)) as Map<String, Any?>
+        return LlmReference((r["ids"] as List<*>).map { (it as Number).toLong() }.toLongArray(), (r["logits"] as List<*>).map { (it as Number).toFloat() }.toFloatArray())
+    }
+
+    /**
+     * [source], a T5 that [unpack] made, as [output], a .pte of two methods: `text_encoder(ids [1, n])`, which reads a text, and
+     * `text_decoder(id [1, 1], what was read [1, n, width], position [1])`, which writes the next token, [maxSeqLen] at most
+     */
+    public fun exportPair(source: LlmSource, output: Path, maxSeqLen: Int, qlinear: String = "8da8w"): LlmProgram {
+        requireEnv()
+        output.toAbsolutePath().parent?.let { Files.createDirectories(it) }
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call(
+            "amieconv.llm", "export_pair", mapOf("source" to source.path, "output" to output, "max_seq_len" to maxSeqLen, "qlinear" to qlinear), Duration.ofHours(2),
+        ) as Map<String, Any?>
+        if (!Files.isRegularFile(output)) throw ConversionException("llm2pte finished but wrote nothing at $output")
+        return LlmProgram(output, (r["ptd"] as List<*>).map { Path.of(it as String) }, maxSeqLen, qlinear, (r["seconds"] as Number).toDouble())
+    }
+
+    /** What the original of [exportPair]'s program writes of a text, in float32 */
+    public fun referencePair(source: LlmSource): PairReference {
+        requireEnv()
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call("amieconv.llm", "reference_pair", mapOf("source" to source.path), Duration.ofMinutes(30)) as Map<String, Any?>
+        fun ids(name: String) = (r[name] as List<*>).map { (it as Number).toLong() }.toLongArray()
+        return PairReference(ids("ids"), ids("written"), (r["logits"] as List<*>).map { (it as Number).toFloat() }.toFloatArray())
     }
 
     /** [source] as [output], the ExportedProgram (.pt2) a .pte is lowered from ([lower]), with [maxSeqLen] tokens of cache; the seconds it took */

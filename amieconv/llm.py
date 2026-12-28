@@ -107,9 +107,12 @@ class _Streamed:
             head.weight = embed.weight
 
     def layers(self):
-        """The decoder layers: the longest ModuleList of the model, with its name"""
+        """The decoder layers: the longest ModuleList of the model that is in no other (a layer's experts), with its name"""
         import torch
-        lists = [(n, m) for n, m in self.model.named_modules() if isinstance(m, torch.nn.ModuleList)]
+        lists = []
+        for n, m in self.model.named_modules():
+            if isinstance(m, torch.nn.ModuleList) and not any(n.startswith(f"{outer}.") for outer, _ in lists):
+                lists.append((n, m))
         if not lists:
             raise ValueError("the model has no list of layers to stream")
         return max(lists, key=lambda nm: len(nm[1]))
@@ -125,8 +128,120 @@ def _empty(source: str, config, **kwargs):
     import torch
     from accelerate import init_empty_weights
     from transformers import AutoModelForCausalLM
+    from . import layers
     with init_empty_weights(include_buffers=False):
-        return AutoModelForCausalLM.from_config(config, dtype=torch.float32, **kwargs)
+        return layers.put_in(AutoModelForCausalLM.from_config(config, dtype=torch.float32, **kwargs))
+
+
+def _still(model):
+    """[model] with Phi 3's rotary frequencies as they are made, those of its short texts: transformers picks them anew in
+    every run, by the largest position it is given, a look at the values that torch.export refuses. [_export] sees to it that
+    the program keeps no more tokens than they are for."""
+    for module in model.modules():
+        if getattr(module, "rope_type", None) == "longrope":
+            module.rope_type = "default"
+    return model
+
+
+#: What [delicate] reads: short texts of different kinds, for a model may have its extreme values in some only
+PROBES = ("The capital of France is", "In 1969, 2 men walked on the", "def add(a, b):\n    return a +", "1234567 $%& 3.14159", "Hello \U0001f44b na\u00efve \u4f60\u597d \u0645\u0631\u062d\u0628\u0627",
+          "Once upon a time, there was a little girl named", "- one\n- two\n\n  \"quoted\"\tand (so) on;")
+#: How far a layer's output may move, of its own length, when what its matrices read is rounded: 0.01 to 0.1 is usual, SmolLM2
+#: 1.7B's eighth layer moves by 11. And of one matrix alone, in a layer past it
+MOVED, MOVED_BY_ONE = 0.2, 0.1
+
+
+def _rounded(x):
+    """[x] as XNNPACK reads it for a matrix of "8da" weights: each token's values in 256 steps from its smallest to its largest"""
+    low, high = x.amin(-1, keepdim=True).clamp(max=0), x.amax(-1, keepdim=True).clamp(min=0)
+    step = ((high - low) / 255).clamp(min=1e-9)
+    zero = (-128 - low / step).round().clamp(-128, 127)
+    return (((x / step).round() + zero).clamp(-128, 127) - zero) * step
+
+
+def _delicate(source: str) -> dict:
+    """The matrices of [source] that must not have their inputs rounded to 8 bits, and how far each decoder layer moves when
+    they are. Some models make a value thousands of times the others in one layer (a "massive activation"); in 256 steps up to it
+    the others are lost, and with them the text. Every other matrix takes the rounding, for the speed and the memory.
+    One pass over [PROBES], a layer's weights in memory at a time."""
+    import torch
+    from transformers import AutoConfig, AutoTokenizer
+    tokenizer = AutoTokenizer.from_pretrained(source)
+    texts = [ids for t in PROBES if (ids := tokenizer(t)["input_ids"][:64])]
+    # Filled up on the right: a decoder's tokens don't see what comes after them
+    longest = max(map(len, texts))
+    ids = torch.tensor([t + [t[-1]] * (longest - len(t)) for t in texts])
+    real = torch.tensor([[True] * len(t) + [False] * (longest - len(t)) for t in texts])
+    model = _still(_empty(source, AutoConfig.from_pretrained(source)))
+    stream = _Streamed(source, model)
+    name, layers = stream.layers()
+    moved, exact, busy = [], [], []
+
+    def first(out):
+        return out[0] if isinstance(out, tuple) else out
+
+    def watch(layer, args, kwargs, out, prefix):
+        if busy:
+            return
+        busy.append(prefix)
+        matrices = {n: m for n, m in layer.named_modules() if isinstance(m, torch.nn.Linear)}
+        want = first(out)
+
+        def move(names) -> float:
+            hooks = [matrices[n].register_forward_pre_hook(lambda m, a: (_rounded(a[0]), *a[1:])) for n in names]
+            try:
+                got = first(layer(*args, **kwargs))
+            finally:
+                for h in hooks:
+                    h.remove()
+            return float(((got - want).norm(dim=-1) / want.norm(dim=-1).clamp(min=1e-9))[real].max())
+        whole = move(matrices)
+        moved.append(round(whole, 4))
+        if whole > MOVED:
+            exact.extend(prefix + n for n in matrices if move([n]) > MOVED_BY_ONE)
+        busy.clear()
+        stream.unload(prefix, layer)
+
+    for i, layer in enumerate(layers):
+        prefix = f"{name}.{i}."
+        layer.register_forward_pre_hook(lambda m, args, p=prefix: None if busy else stream.load(p, m))
+        layer.register_forward_hook(lambda m, args, kwargs, out, p=prefix: watch(m, args, kwargs, out, p), with_kwargs=True)
+    _around(model, stream, name, layers)
+    model.eval()
+    with torch.no_grad():
+        model(ids, use_cache=False)
+    return {"exact": exact, "moved": moved}
+
+
+def _around(model, stream, name: str, layers) -> None:
+    """Everything of [model] but its layers, read"""
+    import torch
+    parent_name, _, attr = name.rpartition(".")
+    parent = model.get_submodule(parent_name) if parent_name else model
+    setattr(parent, attr, torch.nn.ModuleList())
+    stream.load("", model)
+    setattr(parent, attr, layers)
+
+
+class _put_aside:
+    """While in it, [names] of [model] are out of it, so that what quantizes its matrices leaves them as they are"""
+
+    def __init__(self, model, names):
+        self.model, self.names, self.held = model, list(names), []
+
+    def __enter__(self):
+        import torch
+        for name in self.names:
+            path, _, attr = name.rpartition(".")
+            parent = self.model.get_submodule(path)
+            self.held.append((parent, attr, getattr(parent, attr)))
+            setattr(parent, attr, torch.nn.Identity())
+        return self
+
+    def __exit__(self, *exc):
+        for parent, attr, module in self.held:
+            setattr(parent, attr, module)
+        return False
 
 
 #: A matrix of more values than this is quantized a few rows at a time ([_chunked_quantization])
@@ -169,7 +284,20 @@ class _chunked_quantization:
         return False
 
 
-def _streamed_loader(qlinear: str | None, qembedding: str | None):
+def _of_head(qlinear: str | None) -> str | None:
+    """How the output head is quantized when the other matrices are in [qlinear]: never in 4 bits, for it decides between
+    words whose scores are close (in 4 bits, all else exact, Phi 4 mini says another next word on five texts of eight)"""
+    return "8da8w" if qlinear == "8da4w" else qlinear
+
+
+def _head_of(model) -> str | None:
+    """The path of [model]'s output head when it is a matrix of its own to quantize"""
+    import torch
+    head = model.get_output_embeddings()
+    return _path_of(model, head) if isinstance(head, torch.nn.Linear) else None
+
+
+def _streamed_loader(qlinear: str | None, qembedding: str | None, exact=()):
     """What stands in for AutoModelForCausalLM.from_pretrained in optimum's causal_lm task: the model built empty, each
     decoder layer read and quantized at once, then the embeddings, the norms and the head read and quantized."""
     import torch
@@ -178,14 +306,14 @@ def _streamed_loader(qlinear: str | None, qembedding: str | None):
     class Loader:
         @staticmethod
         def from_pretrained(source, device_map=None, dtype=None, config=None, attn_implementation=None, generation_config=None, **_):
-            model = _empty(source, config, attn_implementation=attn_implementation)
+            model = _still(_empty(source, config, attn_implementation=attn_implementation))
             if generation_config is not None:
                 model.generation_config = generation_config
             stream = _Streamed(source, model)
             name, layers = stream.layers()
             for i, layer in enumerate(layers):
                 stream.load(f"{name}.{i}.", layer)
-                with _chunked_quantization():
+                with _chunked_quantization(), _put_aside(model, [n for n in exact if n.startswith(f"{name}.{i}.")]):
                     quantize_model_(layer, qlinear_config=qlinear)
             # The rest (embeddings, norms, head) without the layers, so they aren't quantized twice
             parent_name, _, attr = name.rpartition(".")
@@ -193,8 +321,9 @@ def _streamed_loader(qlinear: str | None, qembedding: str | None):
             setattr(parent, attr, torch.nn.ModuleList())
             stream.load("", model)
             stream.check_loaded()
+            # Of matrices only the head is left
             with _chunked_quantization():
-                quantize_model_(model, qlinear_config=qlinear, qembedding_config=qembedding)
+                quantize_model_(model, qlinear_config=_of_head(qlinear), qembedding_config=qembedding)
             setattr(parent, attr, layers)
             model.eval()
             return model
@@ -244,19 +373,21 @@ class _Fake:
         self.source = None
         self.qlinear = None
         self.qembedding = None
+        self.exact = ()
+        self.head = None
 
-    def loader(self, qlinear: str | None, qembedding: str | None):
+    def loader(self, qlinear: str | None, qembedding: str | None, exact=()):
         import torch
         from optimum.exporters.executorch.quantization import quantize_model_
         from torch._subclasses.fake_tensor import FakeTensorMode
         from torch.fx.experimental.symbolic_shapes import ShapeEnv
         fake = self
-        fake.qlinear, fake.qembedding = qlinear, qembedding
+        fake.qlinear, fake.qembedding, fake.exact = qlinear, qembedding, tuple(exact)
 
         class Loader:
             @staticmethod
             def from_pretrained(source, device_map=None, dtype=None, config=None, attn_implementation=None, generation_config=None, **_):
-                model = _empty(source, config, attn_implementation=attn_implementation)
+                model = _still(_empty(source, config, attn_implementation=attn_implementation))
                 if generation_config is not None:
                     model.generation_config = generation_config
                 # The mode torch.export takes over when it finds fake parameters: its shape env tracks fakes
@@ -273,8 +404,15 @@ class _Fake:
                             head.weight = embed.weight
                     # hqq searches its scales in the data, which a fake tensor has none of; affine gives the same
                     # shapes and types, and the values are the real quantization's anyway ([materialize])
+                    fake.head = _head_of(model)
+                    head = torch.nn.Sequential()
+                    if fake.head:
+                        head.add_module("m", model.get_submodule(fake.head))
                     with _fake_inner_tensors():
-                        quantize_model_(model, qlinear_config=qlinear, qembedding_config=qembedding, qparams_algorithm="affine")
+                        with _put_aside(model, [*fake.exact, *([fake.head] if fake.head else [])]):
+                            quantize_model_(model, qlinear_config=qlinear, qembedding_config=qembedding, qparams_algorithm="affine")
+                        if fake.head and qlinear:
+                            quantize_model_(head, qlinear_config=_of_head(qlinear), qparams_algorithm="affine")
                 model.eval()
                 fake.model, fake.source = model, source
                 return model
@@ -339,9 +477,11 @@ class _Fake:
             with safe_open(stream.shards[key], framework="pt") as f:
                 return f.get_tensor(key).to(torch.float32)
 
+        if path in self.exact:
+            return {n: weight(n) for n, _ in module.named_parameters(recurse=False)}
         if isinstance(module, torch.nn.Linear):
             alone = torch.nn.Linear(module.in_features, module.out_features, bias=module.bias is not None, device="meta")
-            config = dict(qlinear_config=self.qlinear)
+            config = dict(qlinear_config=_of_head(self.qlinear) if path == self.head else self.qlinear)
         elif isinstance(module, torch.nn.Embedding):
             alone = torch.nn.Embedding(module.num_embeddings, module.embedding_dim, device="meta")
             config = dict(qembedding_config=self.qembedding)
@@ -403,8 +543,10 @@ def export(source: str, output: str, max_seq_len: int = 1024, qlinear: str | Non
            streamed: bool = True, fake: bool = True) -> dict:
     """[source] (a downloaded snapshot) as [output]: a .pte, what it says of itself and the files it wrote; or, named
     .pt2, the ExportedProgram it is lowered from, which [lower] takes on. Streamed, each step in a process of its own
-    ([_alone]) with the weights on disk ([paged]): a .pte goes by a .pt2 beside it, removed once it is lowered."""
-    args = dict(source=source, output=output, max_seq_len=max_seq_len, qlinear=qlinear, fast=fast, streamed=streamed, fake=fake)
+    ([_alone]) with the weights on disk ([paged]): a .pte goes by a .pt2 beside it, removed once it is lowered.
+    With inputs rounded to 8 bits ("8da…"), the matrices that can't bear it are found first and left as they are ([_delicate])."""
+    exact = _alone("delicate", Path(output), source=source)["exact"] if (qlinear or "").startswith("8da") else []
+    args = dict(source=source, output=output, max_seq_len=max_seq_len, qlinear=qlinear, fast=fast, streamed=streamed, fake=fake, exact=exact)
     if not streamed:
         return _export(**{**args, "fake": False})
     out = Path(output)
@@ -428,6 +570,56 @@ def unpack(source: str, folder: str) -> dict:
 def _unpack(source: str, folder: str) -> dict:
     from amieconv import ggufs
     return ggufs.unpack(source, folder)
+
+
+def unpack_pictures(source: str, projector: str, folder: str) -> dict:
+    """The .gguf [source] and its [projector] as the snapshot of a model that reads pictures ([pictures]), in a process of its own"""
+    return _alone("unpack_pictures", Path(folder), source=source, projector=projector, folder=folder)
+
+
+def _unpack_pictures(source: str, projector: str, folder: str) -> dict:
+    from amieconv import pictures
+    return pictures.unpack(source, projector, folder)
+
+
+def export_pictures(source: str, output: str, max_seq_len: int = 2048, qlinear: str = "8da8w") -> dict:
+    """[source], a snapshot of [unpack_pictures], as [output], a .pte, in a process of its own"""
+    return _alone("export_pictures", Path(output), source=source, output=output, max_seq_len=max_seq_len, qlinear=qlinear)
+
+
+def _export_pictures(source: str, output: str, max_seq_len: int, qlinear: str) -> dict:
+    from amieconv import pictures
+    return pictures.export(source, output, max_seq_len, qlinear)
+
+
+def reference_pictures(source: str, text: str, pixels: str) -> dict:
+    """What the program of [source] is checked against ([pictures.reference]), in a process of its own"""
+    return _alone("reference_pictures", Path(pixels), source=source, text=text, pixels=pixels)
+
+
+def _reference_pictures(source: str, text: str, pixels: str) -> dict:
+    from amieconv import pictures
+    return pictures.reference(source, text, pixels)
+
+
+def export_pair(source: str, output: str, max_seq_len: int = 512, qlinear: str = "8da8w") -> dict:
+    """[source], a T5 of [unpack], as [output], a .pte of two methods with its weights beside it ([pairs]), in a process of its own"""
+    return _alone("export_pair", Path(output), source=source, output=output, max_seq_len=max_seq_len, qlinear=qlinear)
+
+
+def _export_pair(source: str, output: str, max_seq_len: int, qlinear: str) -> dict:
+    from amieconv import pairs
+    return pairs.export(source, output, max_seq_len, qlinear)
+
+
+def reference_pair(source: str) -> dict:
+    """What the program of [source] is checked against ([pairs.reference]), in a process of its own"""
+    return _alone("reference_pair", Path(source), source=source)
+
+
+def _reference_pair(source: str) -> dict:
+    from amieconv import pairs
+    return pairs.reference(source)
 
 
 def lower(source: str, output: str) -> dict:
@@ -500,19 +692,29 @@ def _lower(source: str, output: str) -> dict:
     return {"pte": str(out), "ptd": data, "seconds": round(time.time() - started, 1)}
 
 
-def _kind(source: str) -> str:
-    """The model_type of the config of [source]"""
+def _said(source: str) -> dict:
+    """The config of [source]"""
     import json
     config = Path(source) / "config.json"
-    return str(json.loads(config.read_text()).get("model_type")) if config.is_file() else ""
+    return json.loads(config.read_text()) if config.is_file() else {}
 
 
-def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fast: bool, streamed: bool, fake: bool = False) -> dict:
+def _kind(source: str) -> str:
+    """The model_type of the config of [source]"""
+    return str(_said(source).get("model_type", ""))
+
+
+def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fast: bool, streamed: bool, fake: bool = False, exact=()) -> dict:
     from optimum.exporters.executorch import main_export
     from optimum.exporters.executorch.tasks import causal_lm
 
     # GPT-2's attention isn't told the positions, which ExecuTorch's own kernels need: standard operators, slower
     fast = fast and _kind(source) != "gpt2"
+    config = _said(source)
+    rope = config.get("rope_parameters") or config.get("rope_scaling") or {}
+    short = config.get("original_max_position_embeddings")
+    if rope.get("rope_type") == "longrope" and short and max_seq_len > short:
+        raise ValueError(f"a program of {max_seq_len} tokens; this model turns its positions otherwise past {short}: ask for no more")
     out = Path(output)
     work = out.parent / (".llm-" + out.stem)
     shutil.rmtree(work, ignore_errors=True)
@@ -522,7 +724,9 @@ def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fas
     if qlinear:
         kwargs["qlinear"] = qlinear
     if fast:
-        kwargs.update(use_custom_sdpa=True, use_custom_kv_cache=True, qembedding="8w")
+        # A Mamba has no attention for ExecuTorch's kernels to stand in for, and BLOOM's is its own; the recipe looks for them
+        attends = (config.get("mamba") or {}).get("kind") != 1 and _kind(source) != "bloom"
+        kwargs.update(use_custom_sdpa=attends, use_custom_kv_cache=attends, qembedding="8w")
     from optimum.exporters.executorch.recipes import xnnpack
     saved = (causal_lm.AutoModelForCausalLM, causal_lm.quantize_model_)
     saved_lower = xnnpack.to_edge_transform_and_lower
@@ -530,7 +734,7 @@ def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fas
         if fake:
             # Traced with no weights; the real ones put in, a module at a time, just before the lowering
             tracer = _Fake()
-            causal_lm.AutoModelForCausalLM = tracer.loader(qlinear, kwargs.get("qembedding"))
+            causal_lm.AutoModelForCausalLM = tracer.loader(qlinear, kwargs.get("qembedding"), exact)
             causal_lm.quantize_model_ = lambda *a, **k: None
 
             def lower(programs, *a, **k):
@@ -540,7 +744,7 @@ def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fas
             xnnpack.to_edge_transform_and_lower = lower
         elif streamed:
             # Loaded and quantized a layer at a time, so optimum's own quantization after the load has nothing to do
-            causal_lm.AutoModelForCausalLM = _streamed_loader(qlinear, kwargs.get("qembedding"))
+            causal_lm.AutoModelForCausalLM = _streamed_loader(qlinear, kwargs.get("qembedding"), exact)
             causal_lm.quantize_model_ = lambda *a, **k: None
         if out.suffix == ".pt2":
             def save(programs, *a, constant_methods=None, **k):
@@ -556,7 +760,7 @@ def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fas
     except _Saved:
         shutil.rmtree(work, ignore_errors=True)
         return {"pt2": str(out), "max_seq_len": max_seq_len, "qlinear": qlinear or "none", "fast": fast, "streamed": streamed,
-                "fake": fake, "seconds": round(time.time() - started, 1)}
+                "fake": fake, "exact": list(exact), "seconds": round(time.time() - started, 1)}
     except BaseException:
         # A failed export (a full disk, a model it can't trace) leaves nothing behind
         shutil.rmtree(work, ignore_errors=True)
@@ -569,7 +773,7 @@ def _export(source: str, output: str, max_seq_len: int, qlinear: str | None, fas
     data = _data(work, out)
     shutil.rmtree(work, ignore_errors=True)
     return {"pte": str(out), "ptd": data, "max_seq_len": max_seq_len, "qlinear": qlinear or "none", "fast": fast,
-            "streamed": streamed, "fake": fake, "seconds": round(time.time() - started, 1)}
+            "streamed": streamed, "fake": fake, "exact": list(exact), "seconds": round(time.time() - started, 1)}
 
 
 def reference(source: str, text: str, streamed: bool = True) -> dict:
@@ -589,12 +793,7 @@ def reference(source: str, text: str, streamed: bool = True) -> dict:
             prefix = f"{name}.{i}."
             layer.register_forward_pre_hook(lambda m, args, p=prefix: stream.load(p, m))
             layer.register_forward_hook(lambda m, args, out, p=prefix: stream.unload(p, m))
-        # Everything but the layers, now
-        parent_name, _, attr = name.rpartition(".")
-        parent = model.get_submodule(parent_name) if parent_name else model
-        setattr(parent, attr, torch.nn.ModuleList())
-        stream.load("", model)
-        setattr(parent, attr, layers)
+        _around(model, stream, name, layers)
     else:
         model = AutoModelForCausalLM.from_pretrained(source, torch_dtype=torch.float32)
     model.eval()
