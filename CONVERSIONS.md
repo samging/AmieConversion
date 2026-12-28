@@ -23,6 +23,7 @@ CoreML `.mlpackage`.
 | ExportedProgram `.pt2` | `.pte` + `.ptd` | `./convert.sh program.pt2 model.pte` | pt2Topte |
 | ExportedProgram `.pt2` | `.mlpackage` | `./convert.sh program.pt2 model.mlpackage` | pt2ToMlmodel |
 | language model `.gguf` | ExportedProgram `.pt2`, `.pte` | Kotlin: `pipeline.languageModels` (`unpack`, `exportProgram`, `lower`) | llm2pte |
+| language model `.gguf` with its projector `mmproj.gguf` (Granite Docling, SmolVLM) | `.pte` that reads pictures | Kotlin: `pipeline.languageModels` (`unpackPictures`, `exportPictures`, `referencePictures`) | llm2pte |
 | PyTorch model | ExportedProgram `.pt2` | `torch.export.save(torch.export.export(model, example_inputs), "program.pt2")` | your own code |
 | `.pte` (+ `.ptd`) | outputs | `runtime/dist/<os>-<arch>/pte_run model.pte model.ptd`, or Kotlin | C++ runtime |
 | `.mlpackage` | outputs | Kotlin: `pipeline.loadCoreML(path)` | CoreML runtime (macOS) |
