@@ -9,6 +9,7 @@ the model that no tensor fills, stops it: transformers only warns and leaves suc
 """
 
 import json
+import shutil
 from pathlib import Path
 from unittest import mock
 
@@ -462,6 +463,19 @@ def _values(tensor):
     return out
 
 
+# What a conversion has on the disk at its fullest, in bytes a parameter: the weights in float16, the .pt2 and the program it
+# becomes. Measured on Qwen3 8B in 4 bits, 5.4; a model in 8 bits takes less
+DISK = 5.5
+
+
+def room(parameters: int, folder: Path) -> None:
+    """Raises when the disk of [folder] has no room for the conversion of so many [parameters], before anything is written"""
+    needs, free = parameters * DISK, shutil.disk_usage(folder).free
+    if free < needs:
+        raise ValueError(f"its conversion takes up to {needs / 1e9:.1f} GB of disk while it runs, and {free / 1e9:.1f} GB are free where {folder} is: "
+                         f"free {(needs - free) / 1e9:.1f} GB more; most of it is given back at the end")
+
+
 def unpack(source: str, folder: str) -> dict:
     """[source] (a .gguf) as a Hugging Face model in [folder]: its config, tokenizer and weights, a quantized tensor as
     float16 (within a 4,000th of it, far finer than its own steps), a float one as it is."""
@@ -495,6 +509,7 @@ def unpack(source: str, folder: str) -> dict:
     absent = [k for k in ("block_count", "embedding_length", "attention.head_count") if f"{arch}.{k}" not in reader.fields]
     if absent:
         raise ValueError(f"its header doesn't say {' or '.join(f'{arch}.{k}' for k in absent)}: no language model of llama.cpp's")
+    room(sum(int(t.n_elements) for t in reader.tensors), out)
     config, said = _config(source, reader, arch)
     with init_empty_weights():
         try:

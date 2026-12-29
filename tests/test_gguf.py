@@ -758,3 +758,12 @@ def test_a_t5_reads_with_one_half_and_writes_with_the_other(tmp_path, gated, tie
         for i, token in enumerate(want["written"]):
             logits = program.run_method("text_decoder", (torch.tensor([[token]]), read, torch.tensor([i])))[0].clone().view(-1)
         assert torch.cosine_similarity(logits, torch.tensor(want["logits"]), dim=0) > 0.99
+
+
+def test_a_conversion_the_disk_has_no_room_for_is_refused_before_it_writes(tmp_path, monkeypatch):
+    llama(tmp_path / "m.gguf")
+    usage = ggufs.shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(ggufs.shutil, "disk_usage", lambda _: usage._replace(free=1000))
+    with pytest.raises(ValueError, match="GB of disk while it runs"):
+        ggufs.unpack(str(tmp_path / "m.gguf"), str(tmp_path / "out"))
+    assert not list((tmp_path / "out").iterdir())

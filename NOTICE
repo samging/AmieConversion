@@ -1,0 +1,6 @@
+AmieConversion and modelrt
+Copyright 2026 the amie authors
+
+Licensed under the Apache License, Version 2.0: see LICENSE.
+
+A modelrt built with runtime/dist carries ExecuTorch and XNNPACK, which are under the BSD 3-Clause License.
