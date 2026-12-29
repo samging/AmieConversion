@@ -1,6 +1,7 @@
 package modelrt.digest
 
 import modelrt.python.Json
+import java.lang.foreign.Arena
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
@@ -182,7 +183,8 @@ internal class OnnxGraph private constructor(
             val inputs = LinkedHashSet<String>()
             val dims = HashMap<String, List<Long>>()
             val notes = HashMap<String, String>()
-            message(file.map(FileChannel.MapMode.READ_ONLY, 0, file.size())) { model, graph ->
+            // Let go of as it ends, not when the garbage collector gets to it: Windows keeps a mapped file from being written or deleted
+            Arena.ofConfined().use { arena -> message(file.map(FileChannel.MapMode.READ_ONLY, 0, file.size(), arena).asByteBuffer()) { model, graph ->
                 if (model == 14) {
                     var key = ""; var value = ""
                     message(graph.bytes) { f, v -> when (f) { 1 -> key = v.text; 2 -> value = v.text } }
@@ -195,7 +197,7 @@ internal class OnnxGraph private constructor(
                         11 -> message(v.bytes) { f, name -> if (f == 1) inputs += name.text }
                     }
                 }
-            }
+            } }
             // Older exports list their weights among the inputs too
             OnnxGraph(nodes, inputs - dims.keys, dims, notes)
         }
