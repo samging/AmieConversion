@@ -45,6 +45,8 @@ tasks.processResources {
 
 tasks.jar {
     manifest { attributes("Enable-Native-Access" to "ALL-UNNAMED") }
+    // The license asks that both go wherever the library does
+    from(files("../LICENSE", "../NOTICE")) { into("META-INF") }
 }
 
 publishing {
@@ -52,6 +54,14 @@ publishing {
         create<MavenPublication>("library") {
             artifactId = "modelrt"
             from(components["java"])
+            pom {
+                name = "modelrt"
+                description = "Converts models to ExecuTorch programs and runs them from Kotlin"
+                url = "https://github.com/samging/AmieConversion"
+                licenses { license { name = "Apache-2.0"; url = "https://www.apache.org/licenses/LICENSE-2.0" } }
+                developers { developer { id = "samging" } }
+                scm { url = "https://github.com/samging/AmieConversion"; connection = "scm:git:https://github.com/samging/AmieConversion.git" }
+            }
         }
     }
 }
