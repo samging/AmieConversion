@@ -41,6 +41,7 @@ tasks.processResources {
         include("*/libpte_runtime.*")
         into("native")
     }
+    from(rootDir.resolve("../runtime/dist/licenses")) { into("META-INF/licenses/executorch") }
 }
 
 tasks.jar {

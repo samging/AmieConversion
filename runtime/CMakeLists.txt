@@ -3,6 +3,8 @@
 # ExecuTorch is built from source as a subproject and linked in statically, so the library has no
 # dependency on Python, libtorch or an ExecuTorch install. Build with ./build.sh.
 cmake_minimum_required(VERSION 3.24)
+# The oldest macOS the library loads on, ONNX Runtime's own; without it only the one it was built on
+set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Oldest macOS the library runs on")
 project(pte_runtime LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)

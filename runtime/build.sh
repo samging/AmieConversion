@@ -8,6 +8,7 @@
 # (run ../setupEnvs.sh pt2Topte first), so no package is installed anywhere else.
 #
 # Output: dist/<os>-<arch>/libpte_runtime.{dylib,so}, dist/<os>-<arch>/pte_run and dist/<os>-<arch>/libaoti_runtime.{dylib,so}
+# and dist/licenses, the licenses of what libpte_runtime has linked in
 # libaoti_runtime finds libtorch where it was built against (AOTI_TORCH_DIR, default AOTI4onnx/.venv's torch)
 # Usage: build.sh [--clean]
 set -euo pipefail
@@ -92,6 +93,15 @@ if [[ "$os" == macos ]]; then
     install_name_tool -change "@rpath/$lib" "@executable_path/$lib" "$dist/pte_run" 2>/dev/null || true
     install_name_tool -id "@rpath/$lib" "$dist/$lib"
 fi
+# What is linked in asks that its license goes along: licenses/<path in ExecuTorch>, the same on every system
+licenses="$here/dist/licenses"
+rm -rf "$licenses"
+for part in . "${et_submodules[@]}"; do
+    find "$et_dir/$part" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) | while IFS= read -r file; do
+        mkdir -p "$licenses/$part"
+        cp "$file" "$licenses/$part/"
+    done
+done
 echo "$dist/$lib"
 if [[ -n "$torch_dir" ]]; then
     cp "$build_dir/$aoti_lib" "$dist/$aoti_lib"
