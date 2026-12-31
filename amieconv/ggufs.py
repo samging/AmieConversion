@@ -502,7 +502,7 @@ def unpack(source: str, folder: str) -> dict:
     pooling = reader.fields.get(f"{arch}.pooling_type")
     if pooling is not None and int(pooling.contents()) != 0:
         kind = "a reranker" if int(pooling.contents()) == 4 else "an embedding model"
-        raise ValueError(f"{kind}, which writes no text; an ONNX export of it opens with initMod")
+        raise ValueError(f"{kind}, which writes no text; an ONNX export of it opens with initModel")
     causal = reader.fields.get(f"{arch}.attention.causal")
     if causal is not None and not causal.contents():
         raise ValueError("a model that reads a text from both sides, to label or measure it, and writes none")

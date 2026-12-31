@@ -1,4 +1,4 @@
-"""The conversion initModOptim makes, on a model of a few weights: setupEnvs.sh runs it once the environments are made.
+"""The conversion initModelOptimized makes, on a model of a few weights: setupEnvs.sh runs it once the environments are made.
 
     AOTI4onnx/.venv/bin/python selfTest.py export <folder>     a grayscale ONNX with a constant Gather -> program.pt2
     pt2Topte/.venv/bin/python  selfTest.py lower <folder>      program.pt2 -> model.pte + model.ptd

@@ -11,8 +11,8 @@
 # Each environment also gets pytest and pytest-cov, for ./testConverters.sh. What a converter's script prints is in
 # installLogs/<converter>.log; the end of it is shown when the script failed, and the exit code is then 1.
 #
-# initModOptim needs the first two (about 1.3 GB). Once they are installed, a small model is converted from ONNX to a .pte
-# as initModOptim does it (selfTest.py), so a converter that is incomplete is said here and not at the first model.
+# initModelOptimized needs the first two (about 1.3 GB). Once they are installed, a small model is converted from ONNX to a .pte
+# as initModelOptimized does it (selfTest.py), so a converter that is incomplete is said here and not at the first model.
 #
 # Usage: setupEnvs.sh [AOTI4onnx] [pt2Topte] [pt2ToMlmodel] [llm2pte]   (no argument: all four)
 #        setupEnvs.sh --check                                          makes nothing, runs the small conversion
