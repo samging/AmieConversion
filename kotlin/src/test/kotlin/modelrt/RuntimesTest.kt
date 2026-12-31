@@ -1,5 +1,10 @@
 package modelrt
 
+import modelrt.plan.Target
+import modelrt.plan.Shapes
+import modelrt.plan.Route
+import modelrt.convert.ExportDType
+import modelrt.convert.ConversionException
 import modelrt.convert.ConversionCache
 import modelrt.convert.ConverterLayout
 import modelrt.runtime.AotiModel
@@ -126,6 +131,54 @@ class RuntimesTest {
         }
         // An ExportedProgram is no package
         assertFailsWith<IllegalArgumentException> { pipeline.loadAoti(program) }
+    }
+
+    /** [source] as every target, each answering as it does in PyTorch */
+    private fun everywhere(source: Path, shapes: Shapes, dir: Path) {
+        val plan = pipeline.plan(source, shapes)
+        for (target in Target.entries.filter { it != Target.PROGRAM }) {
+            if (target == Target.COREML && !Fixtures.isMac) continue
+            assertTrue(plan.route(target) is Route.Open, "$target: ${plan.route(target)}")
+            val made = when (target) {
+                Target.PTE -> pipeline.writePte(source, dir.resolve("m.pte"), shapes).pte
+                Target.COREML -> pipeline.writeMlpackage(source, dir.resolve("m.mlpackage"), shapes)
+                else -> pipeline.writeAoti(source, dir.resolve("m.aoti.pt2"), shapes)
+            }
+            pipeline.load(made).use { model ->
+                val check = pipeline.verify(source, model, shapes)
+                assertTrue(check.passed, "$source as $target: ${check.reason}")
+            }
+        }
+    }
+
+    @Test
+    fun `TorchScript converts to every target, its shapes read from its weights`(@org.junit.jupiter.api.io.TempDir dir: Path) {
+        val image = Fixtures.model(layout, "torchscript", "image.pt")
+        assertEquals("[batch, 3, height, width]", pipeline.digest(image).inputs.single().shape.toString())
+        val shapes = Shapes.of(longArrayOf(1, 3, 32, 32))
+        everywhere(image, shapes, dir)
+        val program = pipeline.writeProgram(image, dir.resolve("image.pt2"), shapes)
+        assertEquals(ModelKind.PROGRAM, ModelKind.of(program))
+        assertEquals(listOf(1L, 3L, 32L, 32L), pipeline.reference(program).use { it.inputs.single().shape })
+        assertTrue("dtype is for ONNX" in assertFailsWith<ConversionException> { pipeline.writePte(image, dir.resolve("h.pte"), shapes, dtype = ExportDType.FLOAT16) }.message!!)
+    }
+
+    @Test
+    fun `TorchScript of a text model takes its ids and mask`(@org.junit.jupiter.api.io.TempDir dir: Path) {
+        val text = Fixtures.model(layout, "torchscript", "text.pt", mapOf("kind" to "text"))
+        val inputs = pipeline.plan(text, Shapes(sequence = 12)).inputs!!
+        assertEquals(listOf("input_ids" to listOf(1L, 12L), "attention_mask" to listOf(1L, 12L)), inputs.map { it.name to it.shape })
+        assertEquals(listOf("int64", "int64"), inputs.map { it.dtype })
+        everywhere(text, Shapes(sequence = 12), dir)
+        val weights = Fixtures.model(layout, "torchscript", "weights.pt", mapOf("kind" to "weights"))
+        assertTrue("no graph to convert" in assertFailsWith<ConversionException> { pipeline.plan(weights) }.message!!)
+    }
+
+    @Test
+    fun `an ExportedProgram converts to every target`(@org.junit.jupiter.api.io.TempDir dir: Path) {
+        everywhere(program, Shapes(), dir)
+        val again = pipeline.plan(program).route(Target.PROGRAM)
+        assertTrue(again is Route.Closed && "that is made from" in again.reasons.single(), "$again")
     }
 
     @Test

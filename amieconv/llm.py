@@ -562,6 +562,49 @@ def export(source: str, output: str, max_seq_len: int = 1024, qlinear: str | Non
     return {**said, **made, "seconds": round(said["seconds"] + made["seconds"], 1)}
 
 
+def export_plain(source: str, output: str, tokens: int) -> dict:
+    """[source] as the ExportedProgram [output] of standard operators alone, in float32, for the runtimes that have none of
+    ExecuTorch's kernels (CoreML, AOTInductor): forward(input_ids [1, tokens], position_ids [1, tokens]) -> logits [1, 1, vocabulary]
+    after the last token, which is the one of the highest position: a shorter text is filled up with zeros in both. There is no
+    cache, each run reads all of it."""
+    return _alone("export_plain", Path(output), source=source, output=output, tokens=tokens)
+
+
+def _export_plain(source: str, output: str, tokens: int) -> dict:
+    import inspect
+    import json
+    import time
+
+    import torch
+    from transformers import AutoModelForCausalLM
+
+    started = time.time()
+    model = _still(AutoModelForCausalLM.from_pretrained(source, dtype=torch.float32, attn_implementation="sdpa")).eval()
+    picks = "logits_to_keep" in inspect.signature(model.forward).parameters
+
+    class Plain(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = model
+
+        def forward(self, input_ids, position_ids):
+            last = position_ids.argmax(-1)
+            if picks:
+                return self.model(input_ids=input_ids, position_ids=position_ids, use_cache=False, logits_to_keep=last).logits
+            return self.model(input_ids=input_ids, position_ids=position_ids, use_cache=False).logits.index_select(1, last)
+
+    ids = torch.arange(tokens)[None] % 7 + 1
+    positions = torch.arange(tokens)[None]
+    with torch.no_grad():
+        plain = Plain()
+        program = torch.export.export(plain, (ids, positions))
+        shape = list(plain(ids, positions).shape)
+    meta = {"inputs": [{"name": n, "dtype": "int64", "shape": [1, tokens]} for n in ("input_ids", "position_ids")],
+            "outputs": [{"name": "logits", "dtype": "float32", "shape": shape}], "dtype": "float32"}
+    torch.export.save(program, output, extra_files={"model_meta.json": json.dumps(meta)})
+    return {"pt2": output, "seconds": round(time.time() - started, 1)}
+
+
 def unpack(source: str, folder: str) -> dict:
     """[source], a .gguf, as the snapshot [export] and [reference] take ([ggufs]), in a process of its own"""
     return _alone("unpack", Path(folder), source=source, folder=folder)

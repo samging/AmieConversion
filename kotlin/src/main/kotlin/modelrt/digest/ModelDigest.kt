@@ -65,6 +65,10 @@ public data class ModelDigest(
     val converterOpset: Int?,
     /** ONNX: the files its external data is in, relative to it */
     val externalFiles: List<String> = emptyList(),
+    /** ONNX: the inputs of a decoder's keys and values, which its conversions go without: it reads its whole text each time */
+    val cache: List<String> = emptyList(),
+    /** ONNX: operators outside ONNX's own domain that AOTI4onnx has no converter for, by their domain */
+    val unhandled: Map<String, List<String>> = emptyMap(),
     /** ONNX: what its weights and configs say of the sizes its image inputs leave open */
     val images: ImageHints = ImageHints.NONE,
 ) {
@@ -113,6 +117,8 @@ public data class ModelDigest(
                 json.obj("weight_types").orEmpty().mapValues { (it.value as Number).toInt() },
                 (json.obj("converter")?.get("onnx_opset") as? Number)?.toInt(),
                 json.list("external_files").orEmpty().map { it.toString() },
+                json.list("cache").orEmpty().map { it.toString() },
+                json.obj("unhandled").orEmpty().mapValues { (_, ops) -> (ops as List<Any?>).map { it.toString() } },
             )
         }
 

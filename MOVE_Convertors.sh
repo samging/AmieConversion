@@ -4,9 +4,10 @@ set -euo pipefail
 
 CURRENT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+# $1: the converter, $2: the folder it is in now, $3: its environment's name there
 writePathAndEnv() {
-  python3 "$CURRENT/updateGlobalPaths.py" --parameter "$1" --childKey path --parentKey AOTI4onnx
-  python3 "$CURRENT/updateGlobalPaths.py" --parameter  "$2" --childKey virtual_env --parentKey AOTI4onnx
+  python3 "$CURRENT/updateGlobalPaths.py" --parentKey "$1" --childKey path --parameter "$2"
+  python3 "$CURRENT/updateGlobalPaths.py" --parentKey "$1" --childKey virtual_env --parameter "$2/$3"
 }
 
 NCONV_A="AOTI4onnx"
@@ -19,21 +20,21 @@ updateConfigFile() {
   echo "Moving NCOVN_A"
   echo "Reaching script from: $CURRENT/$NCONV_A"
   mkdir -p $INSTALL_PATH/$NCONV_A && mv $CURRENT/$NCONV_A/ $INSTALL_PATH/$NCONV_A
-  writePathAndEnv $CURRENT/$NCONV_A $INSTALL_PATH/$NCONV_A
+  writePathAndEnv $NCONV_A $INSTALL_PATH/$NCONV_A/$NCONV_A .venv
 
   echo "Moving NCOVN_B"
   mkdir -p $INSTALL_PATH/$NCONV_B && mv $CURRENT/$NCONV_B/ $INSTALL_PATH/$NCONV_B
-  writePathAndEnv $CURRENT/$NCONV_B $INSTALL_PATH/$NCONV_B
+  writePathAndEnv $NCONV_B $INSTALL_PATH/$NCONV_B/$NCONV_B .venv
 
   echo "Moving NCOVN_C"
   mkdir -p $INSTALL_PATH/$NCONV_C && mv $CURRENT/$NCONV_C/ $INSTALL_PATH/$NCONV_C
-  writePathAndEnv $CURRENT/$NCONV_C $INSTALL_PATH/$NCONV_C
+  writePathAndEnv $NCONV_C $INSTALL_PATH/$NCONV_C/$NCONV_C venv
 
   # Language models from their Hugging Face weights (optimum-executorch), a converter with its own venv
   if [ -d "$CURRENT/llm2pte" ]; then
     echo "Moving llm2pte"
     mkdir -p $INSTALL_PATH/llm2pte && mv $CURRENT/llm2pte/ $INSTALL_PATH/llm2pte
-    writePathAndEnv $CURRENT/llm2pte $INSTALL_PATH/llm2pte
+    writePathAndEnv llm2pte $INSTALL_PATH/llm2pte/llm2pte .venv
   fi
 
   # AmieConversion's own Python, which the JVM calls the converters through

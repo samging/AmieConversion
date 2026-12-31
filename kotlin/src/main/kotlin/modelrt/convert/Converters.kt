@@ -30,7 +30,8 @@ public data class MergedOnnx(
  * ```
  * ONNX --onnxToProgram--> ExportedProgram .pt2 --programToPte----> .pte + .ptd   amieconv.export (AOTI4onnx), amieconv.lower (pt2Topte)
  *  \                                           \--programToCoreML-> .mlpackage   amieconv.lower (pt2ToMlmodel)
- *   \--onnxToAoti--> AOTInductor .pt2                                             amieconv.export (AOTI4onnx)
+ *   \--onnxToAoti--> AOTInductor .pt2                \--programToAoti----> AOTInductor .pt2  amieconv.export, amieconv.lower (AOTI4onnx)
+ * TorchScript .pt --torchScriptToProgram--> ExportedProgram .pt2                amieconv.export (AOTI4onnx's PyTorch)
  * ```
  * What an ONNX model is converted *with*, its inputs ([InputPlan]), comes from the rules (modelrt.plan) and its
  * digest; here nothing is decided. Uncached: [modelrt.ModelPipeline] caches.
@@ -49,6 +50,22 @@ public class Converters(public val layout: ConverterLayout = ConverterLayout.dis
         requireFile(onnx, "ONNX model")
         prepare(output)
         layout.onnxEnv.worker.call("amieconv.export", "onnx_to_program", exportArgs(onnx, output, inputs, dtype))
+        return produced(output)
+    }
+
+    /** TorchScript (torch.jit.save) -> ExportedProgram with [inputs], by PyTorch's own converter. */
+    public fun torchScriptToProgram(torchscript: Path, output: Path, inputs: List<InputPlan>): Path {
+        requireFile(torchscript, "TorchScript model")
+        prepare(output)
+        layout.onnxEnv.worker.call("amieconv.export", "torchscript_to_program", mapOf("torchscript" to torchscript, "output" to output, "inputs" to inputs.map { it.toJson() }))
+        return produced(output)
+    }
+
+    /** ExportedProgram -> AOTInductor package, compiled for libtorch on this machine. */
+    public fun programToAoti(program: Path, output: Path): Path {
+        requireFile(program, "ExportedProgram")
+        prepare(output)
+        layout.onnxEnv.worker.call("amieconv.lower", "program_to_aoti", mapOf("program" to program, "output" to output))
         return produced(output)
     }
 

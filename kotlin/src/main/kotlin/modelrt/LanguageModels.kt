@@ -140,6 +140,21 @@ public class LanguageModels(private val layout: ConverterLayout) {
         return (r["seconds"] as Number).toDouble()
     }
 
+    /**
+     * [source] as [output], an ExportedProgram (.pt2) of standard operators alone, in float32, which CoreML and AOTInductor take
+     * ([modelrt.convert.Converters]): `forward(input_ids [1, tokens], position_ids [1, tokens])`, the logits after the last token.
+     * It keeps nothing between runs: a text shorter than [tokens] is filled up, its last token the one of the highest position
+     */
+    public fun exportPlain(source: LlmSource, output: Path, tokens: Int): Double {
+        requireEnv()
+        require(output.toString().endsWith(".pt2")) { "$output is no .pt2" }
+        output.toAbsolutePath().parent?.let { Files.createDirectories(it) }
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.llmEnv.worker.call("amieconv.llm", "export_plain", mapOf("source" to source.path, "output" to output, "tokens" to tokens), Duration.ofHours(2)) as Map<String, Any?>
+        if (!Files.isRegularFile(output)) throw ConversionException("llm2pte finished but wrote nothing at $output")
+        return (r["seconds"] as Number).toDouble()
+    }
+
     /** [program], a .pt2 of [exportProgram], as [output] (a .pte): the files written, the .pte first */
     public fun lower(program: Path, output: Path): List<Path> {
         requireEnv()

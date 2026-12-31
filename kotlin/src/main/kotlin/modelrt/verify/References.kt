@@ -26,8 +26,10 @@ import java.nio.file.Path
  * An ONNX model on ONNX Runtime, as the reference its conversions are checked against. Takes its inputs in the
  * graph's order; a float32 tensor for a float16 input is converted to it, and float16 outputs come back as float32.
  * Not [optimized], it runs the graph's operators as they are written, none fused: the same sums in another order.
+ * The inputs named in [cache], a decoder's keys and values, are given empty, and what it gives of them (`present.*`) is
+ * left out, and of one text it gives the logits of the last token alone: as its conversions do, which are compared with it.
  */
-public class OnnxReference(override val source: Path, optimized: Boolean = true) : RuntimeModel {
+public class OnnxReference(override val source: Path, optimized: Boolean = true, private val cache: Collection<String> = emptyList()) : RuntimeModel {
     private val env = OrtEnvironment.getEnvironment()
     private val session: OrtSession = OrtSession.SessionOptions().use { options ->
         if (!optimized) options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
@@ -36,22 +38,33 @@ public class OnnxReference(override val source: Path, optimized: Boolean = true)
 
     override val runtime: String get() = "onnxruntime"
 
-    private val inputInfo = session.inputInfo.values.toList()
+    private val inputInfo = session.inputInfo.values.filter { it.name !in cache }
+
+    private val last = cache.isNotEmpty() && inputInfo.any { it.name == "attention_mask" || it.name == "position_ids" }
+
+    private val answers = session.outputInfo.values.filter { cache.isEmpty() || !it.name.startsWith("present") }
 
     override val inputs: List<TensorSpec> = inputInfo.map { spec(it.name, it.info as? TensorInfo) }
 
-    override val outputs: List<TensorSpec> = session.outputInfo.values.map { spec(it.name, it.info as? TensorInfo) }
+    override val outputs: List<TensorSpec> = answers.map { spec(it.name, it.info as? TensorInfo) }
 
     override fun forward(vararg inputs: Tensor): List<Tensor> {
         require(inputs.size == inputInfo.size) { "$source takes ${inputInfo.size} inputs, got ${inputs.size}" }
         val feeds = LinkedHashMap<String, OnnxTensor>()
         try {
             inputInfo.forEachIndexed { i, node -> feeds[node.name] = onnxTensor(inputs[i], (node.info as? TensorInfo)?.type) }
-            session.run(feeds).use { result ->
+            session.inputInfo.values.filter { it.name in cache }.forEach { feeds[it.name] = empty(it.info as TensorInfo, inputs.firstOrNull()?.shape?.firstOrNull() ?: 1) }
+            session.run(feeds, answers.map { it.name }.toSet()).use { result ->
                 return (0 until result.size()).map { i ->
                     val out = result.get(i) as? OnnxTensor ?: throw ConversionException("output $i of $source is no tensor")
                     val info = out.info as TensorInfo
                     val shape = info.shape
+                    // Its conversion gives these alone (amieconv.export._last_logits)
+                    if (last && answers[i].name == "logits" && shape.size == 3 && shape[0] == 1L && info.type == OnnxJavaType.FLOAT) {
+                        val row = FloatArray(shape[2].toInt())
+                        out.floatBuffer.let { b -> b.position(b.limit() - row.size); b.get(row) }
+                        return@map Tensor.of(row, 1, 1, shape[2])
+                    }
                     when (info.type) {
                         OnnxJavaType.FLOAT, OnnxJavaType.FLOAT16, OnnxJavaType.BFLOAT16 ->
                             out.floatBuffer.let { b -> Tensor.of(FloatArray(b.remaining()).also { b.get(it) }, *shape) }
@@ -65,6 +78,12 @@ public class OnnxReference(override val source: Path, optimized: Boolean = true)
         } finally {
             feeds.values.forEach { it.close() }
         }
+    }
+
+    /** Keys or values of no token yet: [batch] first, every other size left open 0 */
+    private fun empty(info: TensorInfo, batch: Long): OnnxTensor {
+        val shape = LongArray(info.shape.size) { i -> info.shape[i].takeIf { it >= 0 } ?: if (i == 0) batch else 0 }
+        return OnnxTensor.createTensor(env, ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder()), shape, info.type)
     }
 
     private fun onnxTensor(t: Tensor, type: OnnxJavaType?): OnnxTensor {

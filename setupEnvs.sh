@@ -142,6 +142,12 @@ trap - INT TERM
 for target in "${targets[@]}"; do
     sed -n -e "s/^note: /  $target: /p" -e '/left alone: /s/^/  /p' "$logs/$target.log" >&2
 done
+
+# installerGlobal.json, by which modelrt and vektor find the converters, says what is there now
+for python in "$root"/{AOTI4onnx/.venv,pt2Topte/.venv,llm2pte/.venv,pt2ToMlmodel/venv}/bin/python; do
+    if [[ -x "$python" ]]; then "$python" -E -s "$root/updateGlobalPaths.py" --sync >&2; break; fi
+done
+
 if [[ ${#failed[@]} -gt 0 ]]; then
     for target in "${failed[@]}"; do
         echo "-- the end of $logs/$target.log" >&2

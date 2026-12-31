@@ -103,3 +103,57 @@ def image_model(path: str, channels: int = 1, last: bool = False, group: int = 1
     model.ir_version = 8
     onnx.save(model, path)
     return path
+
+
+def torchscript(path: str, kind: str = "image") -> str:
+    """TorchScript as torch.jit.save writes it. image: a scripted CNN that normalizes its input and has an argument with a
+    default; text: a traced encoder of token ids and a mask; weights: a pickle with no graph, as torch.save writes"""
+    torch.manual_seed(0)
+
+    class Image(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv, self.norm, self.head = nn.Conv2d(3, 8, 3, padding=1), nn.BatchNorm2d(8), nn.Linear(8, 4)
+
+        def forward(self, pixels: torch.Tensor, times: int = 2):
+            x = torch.relu(self.norm(self.conv((pixels - 0.5) / 0.25))).mean((2, 3))
+            for _ in range(times):
+                x = torch.tanh(x)
+            return torch.softmax(self.head(x), -1)
+
+    class Text(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.words, self.dense = nn.Embedding(50, 8), nn.Linear(8, 8)
+
+        def forward(self, input_ids, attention_mask):
+            return self.dense(self.words(input_ids) * attention_mask.unsqueeze(-1).float())
+
+    if kind == "weights":
+        torch.save(Text().state_dict(), path)
+        return path
+    ones = torch.ones(1, 6, dtype=torch.long)
+    torch.jit.save(torch.jit.script(Image().eval()) if kind == "image" else torch.jit.trace(Text().eval(), (ones, ones)), path)
+    return path
+
+
+def decoder(path: str, vocab: int = 5) -> str:
+    """A text generator of one layer with ONNX Runtime's own attention, its keys and values in and out"""
+    rng = np.random.default_rng(1)
+    weights = [numpy_helper.from_array(rng.normal(size=s).astype(np.float32) * np.float32(0.3), n) for n, s in (("words", (vocab, 32)), ("dense", (32, 32)), ("head", (32, vocab)))]
+    weights += [numpy_helper.from_array(np.array(v, np.int64), n) for n, v in (("one", 1), ("ones", [1]))]
+    cache = ["past_key_values.0.key", "past_key_values.0.value"]
+    nodes = [
+        helper.make_node("Gather", ["words", "input_ids"], ["x"]), helper.make_node("MatMul", ["x", "dense"], ["q"]),
+        helper.make_node("ReduceSum", ["attention_mask", "ones"], ["count"], keepdims=0), helper.make_node("Sub", ["count", "one"], ["ends"]), helper.make_node("Cast", ["ends"], ["ends32"], to=TensorProto.INT32),
+        helper.make_node("Shape", ["attention_mask"], ["ms"]), helper.make_node("Gather", ["ms", "one"], ["total"], axis=0), helper.make_node("Cast", ["total"], ["total32"], to=TensorProto.INT32),
+        helper.make_node("GroupQueryAttention", ["q", "x", "x", *cache, "ends32", "total32"], ["seen", "present.0.key", "present.0.value"], domain="com.microsoft", num_heads=2, kv_num_heads=2),
+        helper.make_node("Add", ["x", "seen"], ["h"]), helper.make_node("MatMul", ["h", "head"], ["logits"]),
+    ]
+    ids = [helper.make_tensor_value_info(n, TensorProto.INT64, ["batch", d]) for n, d in (("input_ids", "sequence"), ("attention_mask", "total"))]
+    kept = [helper.make_tensor_value_info(n, TensorProto.FLOAT, ["batch", 2, d, 16]) for n, d in ((cache[0], "past"), (cache[1], "past"), ("present.0.key", "total"), ("present.0.value", "total"))]
+    graph = helper.make_graph(nodes, "decoder", ids + kept[:2], [helper.make_tensor_value_info("logits", TensorProto.FLOAT, ["batch", "sequence", vocab]), *kept[2:]], weights)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18), helper.make_opsetid("com.microsoft", 1)])
+    model.ir_version = 10
+    onnx.save(model, path)
+    return path

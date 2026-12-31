@@ -95,18 +95,13 @@ public object Rules {
     /** Element types the converters take as inputs and give as outputs */
     public val TENSOR_TYPES: Set<String> = setOf("float32", "float16", "bfloat16", "float64", "int64", "int32", "bool")
 
-    /** ONNX domains AOTI4onnx has operators for */
-    public val ONNX_DOMAINS: Set<String> = setOf("ai.onnx", "")
-
     /** The oldest ONNX operator set onnx2pytorch reads */
     public const val MIN_OPSET: Int = 7
 
     /** What converts to [target] from a model of [kind] */
     public fun sources(target: Target): Set<ModelKind> = when (target) {
-        Target.PROGRAM -> setOf(ModelKind.ONNX)
-        Target.PTE -> setOf(ModelKind.ONNX, ModelKind.PROGRAM)
-        Target.COREML -> setOf(ModelKind.ONNX, ModelKind.PROGRAM)
-        Target.AOTI -> setOf(ModelKind.ONNX)
+        Target.PROGRAM -> setOf(ModelKind.ONNX, ModelKind.TORCHSCRIPT)
+        Target.PTE, Target.COREML, Target.AOTI -> setOf(ModelKind.ONNX, ModelKind.PROGRAM, ModelKind.TORCHSCRIPT)
     }
 
     /** Why [digest] can't be converted to [target], each reason a sentence; empty when it can */
@@ -116,8 +111,7 @@ public object Rules {
             return@buildList
         }
         if (digest.kind == ModelKind.ONNX) {
-            val domains = digest.opsets.keys - ONNX_DOMAINS
-            if (domains.isNotEmpty()) add("it uses operators of ${domains.joinToString()}, which AOTI4onnx has no handlers for")
+            digest.unhandled.forEach { (domain, ops) -> add("it uses ${ops.joinToString()} of $domain, which AOTI4onnx has no converter for") }
             val opset = digest.opset
             if (opset != null && opset < MIN_OPSET) add("its ONNX operator set $opset is older than $MIN_OPSET")
             if (opset != null && digest.converterOpset != null && opset > digest.converterOpset) {
@@ -144,7 +138,8 @@ public object Rules {
                     require(d !is Dim.Fixed || d.size == s) { "${input.name} is fixed at ${input.shape}, the shape given for it $shape" }
                 }
             }
-            val exported = when (input.dtype) {
+            // TorchScript goes in as it is: its weights stay in the type they were saved in
+            val exported = if (digest.kind == ModelKind.TORCHSCRIPT) input.dtype else when (input.dtype) {
                 "float16", "bfloat16", "float32", "float64" -> if (dtype == ExportDType.FLOAT32) "float32" else dtype.cliName
                 else -> input.dtype
             }
@@ -153,8 +148,9 @@ public object Rules {
     }
 
     private fun sizes(input: TensorDigest, shapes: Shapes, sequenceDims: Set<String>, digest: ModelDigest): List<Long> {
-        val declared = input.shape ?: throw IllegalArgumentException("${input.name} declares no shape; give it one (Shapes.inputs)")
-        // A float input of rank 4 is an image, unless it is a decoder's cache
+        val declared = input.shape ?: throw IllegalArgumentException(
+            "${input.name} declares no shape; give it one " + if (input.name == digest.inputs.first().name) "(inputShape, Shapes.first)" else "(Shapes.inputs)")
+        // A float input of rank 4 is an image, unless it is a decoder's cache that can't be left out
         val image = if (input.dtype !in INTS && declared.size == 4 && !input.name.lowercase().startsWith("past"))
             digest.images.fill(input.name, declared.map { (it as? Dim.Fixed)?.size ?: -1 }, shapes.batch) else null
         return declared.mapIndexed { i, d ->
