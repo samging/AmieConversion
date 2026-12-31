@@ -13,6 +13,7 @@ import time
 import zipfile
 from pathlib import Path
 
+from amieconv.aoti import compile_package
 from amieconv.digest import META_NAME
 from amieconv.paged import paged
 
@@ -168,8 +169,7 @@ def program_to_aoti(program: str, output: str) -> dict:
 
     started = time.time()
     exported = torch.export.load(program)
-    with torch.no_grad():
-        torch._inductor.aoti_compile_and_package(exported, package_path=output)
+    compile_package(exported, output)
     meta = meta_of(program) or _meta(exported)
     with zipfile.ZipFile(output, "a") as zf:
         zf.writestr(META_NAME, json.dumps(meta))

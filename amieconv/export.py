@@ -27,6 +27,7 @@ from pathlib import Path
 import torch
 
 from amieconv import tensors
+from amieconv.aoti import compile_package
 from amieconv.digest import META_NAME, cache_of, empty_of
 
 _TORCH = {
@@ -365,8 +366,7 @@ def onnx_to_aoti(onnx: str, output: str, inputs: list, dtype: str = "float32") -
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as work:
         exported, meta = _export(onnx, inputs, dtype, Path(work))
-        with torch.no_grad():
-            torch._inductor.aoti_compile_and_package(exported, package_path=str(out))
+        compile_package(exported, str(out))
     with zipfile.ZipFile(out, "a") as zf:
         zf.writestr(META_NAME, json.dumps(meta))
     return {"output": str(out), "meta": meta, "seconds": round(time.time() - started, 2)}
