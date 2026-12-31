@@ -20,7 +20,7 @@ model.onnx ──AOTI4onnx──▶ program.pt2 ──pt2Topte────▶ mo
 | `AOTI4onnx/` | ONNX → `torch.export` ExportedProgram (`convert.sh --aoti`: AOTInductor package) | `AOTI4onnx/.venv` |
 | `pt2Topte/` | ExportedProgram → ExecuTorch `.pte`, weights in a `.ptd` (XNNPACK or portable kernels) | `pt2Topte/.venv` |
 | `pt2ToMlmodel/` | ExportedProgram → CoreML `.mlpackage` (also `seqPipeline.sh`) | `pt2ToMlmodel/venv` |
-| `llm2pte/` | A causal language model's Hugging Face weights → ExecuTorch `.pte` with its KV cache inside, int4 linear layers on XNNPACK, no custom operators (optimum-executorch). For models whose ONNX is an ONNX Runtime GenAI build, which has no ONNX route. A `.gguf` takes it too: unpacked to those weights, then `.pt2`, then `.pte` | `llm2pte/.venv` |
+| `llm2pte/` | A causal language model's Hugging Face weights → ExecuTorch `.pte` with its KV cache inside, int4 linear layers on XNNPACK, no custom operators (optimum-executorch). For models whose ONNX is an ONNX Runtime GenAI build of 4-bit weights (`MatMulNBits`), which has no ONNX route; a full-precision ONNX decoder has one, without its cache. A `.gguf` takes it too: unpacked to those weights, then `.pt2`, then `.pte` | `llm2pte/.venv` |
 | `runtime/` | `libpte_runtime`: ExecuTorch 1.2 built from source (XNNPACK, the optimized kernels, and the LLM and quantized kernels language models use), linked statically, behind `pte_runtime.h`; on macOS also CoreML, behind `coreml_runtime.h`. `libaoti_runtime`: AOTInductor packages on libtorch, behind `aoti_runtime.h` | native |
 | `amieconv/` | AmieConversion's own Python: digests models, and calls the three converters **as libraries**, through one long-lived worker per environment (`worker.py`, JSON over stdin/stdout). The converters only convert; nothing here decides | each converter's env |
 | `kotlin/` | The `modelrt` library: digest, rules and plan, conversions, checks, tensors and models on the C API, a content-addressed cache | JVM 22+ |
@@ -38,7 +38,7 @@ The JVM never builds a command line for a converter. Every model goes through th
 digest   amieconv.digest: the format and its version (ONNX IR, opsets), inputs and outputs with their dtypes and open
          dimensions, operators, weight types, which integer inputs index a table (token ids and its vocabulary size)
 plan     modelrt.plan.Rules: for each target (.pt2, .pte, .mlpackage, AOTI) a Route.Open with its steps or a
-         Route.Closed with the reasons: custom operator domains, an opset the converter's onnx doesn't know, operators
+         Route.Closed with the reasons: operators the converter has no handler for, an opset the converter's onnx doesn't know, operators
          whose shapes depend on values, string inputs, a runtime missing here, a conversion that failed before.
          Every input is given a static shape (batch 1, a token input's sequence, a named dimension's size) and an
          example (token ids inside the vocabulary, a mask of ones, ...); float16 is promoted to float32
