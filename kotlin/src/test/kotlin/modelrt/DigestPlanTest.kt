@@ -145,6 +145,21 @@ class DigestPlanTest {
     }
 
     @Test
+    fun `a text generator converts without its cache and answers as it does with an empty one`() {
+        val decoder = Fixtures.model(layout, "decoder", "decoder.onnx")
+        val d = pipeline.digest(decoder)
+        assertEquals(listOf("past_key_values.0.key", "past_key_values.0.value"), d.cache)
+        assertEquals(listOf("input_ids", "attention_mask") to listOf("logits"), d.inputs.map { it.name } to d.outputs.map { it.name })
+        assertEquals(emptyMap(), d.unhandled, "its attention is ONNX Runtime's own, which AOTI4onnx converts")
+        val shapes = Shapes(sequence = 8)
+        val check = pipeline.loadPte(pipeline.pteFromOnnx(decoder, shapes)).use { model ->
+            assertEquals(listOf(listOf(1L, 1L, 5L)), model.outputs.map { it.shape }, "the last token's logits alone")
+            pipeline.verify(decoder, model, shapes)
+        }
+        assertTrue(check.passed, check.toString())
+    }
+
+    @Test
     fun `a conversion the converter refused is remembered until it is forgotten`() {
         val det = Fixtures.model(layout, "unconvertible", "det.onnx")
         assertIs<Route.Open>(pipeline.plan(det).route(Target.PTE), "the digest has nothing against it")

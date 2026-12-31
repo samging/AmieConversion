@@ -6,7 +6,7 @@ and exposes both to the JVM as a Kotlin library.
 **How to convert from one format to another: [CONVERSIONS.md](CONVERSIONS.md).** In short:
 
 ```sh
-./convert.sh model.onnx model.pte --shape 1,3,224,224     # also: .onnx -> .pt2 / .mlpackage, .pt2 -> .pte / .mlpackage
+./convert.sh model.onnx model.pte --shape 1,3,224,224     # from .onnx, .pt2, .pt or .gguf to .pte, .pt2, .mlpackage or --aoti
 ```
 
 ```
@@ -74,7 +74,13 @@ cd kotlin && ./gradlew test   # end-to-end tests: converters, runtime, CoreML (J
 Each converter's `installer.txt` names the script that installs it, a line `script<downloadNCONV_A.sh>`; the script is a file
 of the converter's own folder, runs from anywhere, and takes its packages from `requirements.txt`. `setupEnvs.sh` runs them
 at the same time, says which worked, and exits with 1 when one didn't, with the end of its log
-(`installLogs/<converter>.log`). `AOTI4onnx`'s also builds its Rust library where `LIBTORCH`, cargo and kotlinc are there.
+(`installLogs/<converter>.log`). `AOTI4onnx`'s also builds its C++ library (`libaoti_ffi`, on LibTorch) where `LIBTORCH`, cmake
+and kotlinc are there.
+
+`installerGlobal.json` says where each converter, its environment and its install script are, relative to its own folder. It is
+what modelrt, and so vektor, finds the converters by, and what vektor reads again when it changes. `setupEnvs.sh` and vektor's
+`sharedLibrariesImport.sh` keep it true to the disk with `updateGlobalPaths.py --sync`; a converter kept elsewhere is named by
+its absolute path: `python3 updateGlobalPaths.py --parentKey pt2Topte --childKey path --parameter /elsewhere/pt2Topte`.
 
 The repository holds only sources. `runtime/build.sh` downloads ExecuTorch into `runtime/third_party/` and writes
 `runtime/dist/<os>-<arch>/libpte_runtime.{dylib,so}` (with CoreML on macOS), `libaoti_runtime.{dylib,so}` (when
@@ -102,13 +108,13 @@ There is no command line on the JVM side: the Kotlin module is a library for oth
 in the local Maven repository and depend on it:
 
 ```sh
-cd kotlin && ./gradlew publishToMavenLocal      # modelrt:modelrt:0.3.1, with libpte_runtime bundled
+cd kotlin && ./gradlew publishToMavenLocal      # modelrt:modelrt:0.3.7, with libpte_runtime bundled
 ```
 
 ```kotlin
 // build.gradle.kts of the calling project
 repositories { mavenLocal() }
-dependencies { implementation("modelrt:modelrt:0.3.1") }
+dependencies { implementation("modelrt:modelrt:0.3.7") }
 ```
 
 ```kotlin

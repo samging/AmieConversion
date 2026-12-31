@@ -9,12 +9,17 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 namespace {
 
 thread_local std::string g_error;
+
+// LibTorch 2.11 doesn't construct loaders safely side by side: the first ones of a process, made by several threads at once,
+// fail ("No device information found") or crash
+std::mutex g_loading;
 
 void set_error(const std::string& message) { g_error = message; }
 
@@ -62,6 +67,7 @@ AotiModel* aotirt_model_load(const char* package_path, const char* model_name, s
     if (!package_path) { set_error("no package path"); return nullptr; }
     try {
         auto model = std::make_unique<AotiModel>();
+        const std::lock_guard<std::mutex> one_at_a_time(g_loading);
         model->loader = std::make_unique<torch::inductor::AOTIModelPackageLoader>(
             package_path, model_name ? model_name : "model", /*run_single_threaded=*/false, std::max<size_t>(num_runners, 1));
         return model.release();

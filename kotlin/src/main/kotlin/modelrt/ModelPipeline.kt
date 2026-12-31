@@ -84,7 +84,7 @@ public class ModelPipeline(
                 @Suppress("UNCHECKED_CAST")
                 val json = Json.parse(cache.text(key, "digest.json") { Json.write(converters.digest(path)) }) as Map<String, Any?>
                 // Beside the cached digest, not in it: the configs beside a model can change while its file doesn't
-                ModelDigest.of(kind, path, json).let { if (kind == ModelKind.ONNX) it.copy(images = ImageHints.of(path)) else it }
+                ModelDigest.of(kind, path, json).let { if (kind != ModelKind.PROGRAM) it.copy(images = ImageHints.of(path)) else it }
             }
             ModelKind.PTE, ModelKind.COREML, ModelKind.AOTI -> load(path).use { ModelDigest.of(kind, it) }
         }
@@ -113,7 +113,8 @@ public class ModelPipeline(
         }
         val routeOf = { target: Target ->
             val reasons = Rules.problems(digest, target).toMutableList()
-            if (reasons.isEmpty() && digest.kind == ModelKind.ONNX && inputs == null) reasons += "no inputs can be chosen: $inputsProblem"
+            if (reasons.isEmpty() && digest.kind != ModelKind.PROGRAM && inputs == null) reasons += "no inputs can be chosen: $inputsProblem"
+            if (reasons.isEmpty() && digest.kind == ModelKind.TORCHSCRIPT && dtype != ExportDType.FLOAT32) reasons += TORCHSCRIPT_DTYPE
             if (reasons.isEmpty()) {
                 when (target) {
                     Target.PTE -> unavailable(ModelKind.PTE)
@@ -130,11 +131,12 @@ public class ModelPipeline(
 
     private fun steps(kind: ModelKind, target: Target, backend: PteBackend): List<String> = buildList {
         if (kind == ModelKind.ONNX && target != Target.AOTI) add("onnx -> pt2 (AOTI4onnx)")
+        if (kind == ModelKind.TORCHSCRIPT) add("pt -> pt2 (PyTorch, TS2EPConverter)")
         when (target) {
             Target.PROGRAM -> {}
             Target.PTE -> add("pt2 -> pte + ptd (pt2Topte, ${backend.cliName})")
             Target.COREML -> add("pt2 -> mlpackage (pt2ToMlmodel)")
-            Target.AOTI -> add("onnx -> aoti package (AOTI4onnx, AOTInductor)")
+            Target.AOTI -> add(if (kind == ModelKind.ONNX) "onnx -> aoti package (AOTI4onnx, AOTInductor)" else "pt2 -> aoti package (AOTInductor)")
         }
     }
 
@@ -159,6 +161,23 @@ public class ModelPipeline(
     /** [inputShape] pins the first input; the rest are the rules' */
     public fun programFromOnnx(onnx: Path, inputShape: LongArray?, dtype: ExportDType = ExportDType.FLOAT32): Path =
         programFromOnnx(onnx, Shapes.of(inputShape), dtype)
+
+    /** TorchScript (`.pt`) -> ExportedProgram (.pt2) with the inputs the rules choose for [shapes], cached. */
+    public fun programFromTorchScript(torchscript: Path, shapes: Shapes = Shapes()): Path {
+        val inputs = inputsOf(torchscript, Target.PROGRAM, shapes, ExportDType.FLOAT32)
+        val key = ConversionCache.key("torchscript->program", sourceHash(torchscript), inputsKey(inputs), cache.sourcesHash(layout.library))
+        return remembering(routeKey(Target.PROGRAM, torchscript, inputs, ExportDType.FLOAT32, null)) {
+            cached(key) { converters.torchScriptToProgram(torchscript, it.resolve(PROGRAM), inputs) }.first.resolve(PROGRAM)
+        }
+    }
+
+    /** The ExportedProgram [source] is converted by: made from ONNX or TorchScript (cached), or [source] itself when it is one */
+    public fun programFrom(source: Path, shapes: Shapes = Shapes(), dtype: ExportDType = ExportDType.FLOAT32): Path = when (val kind = ModelKind.of(source)) {
+        ModelKind.ONNX -> programFromOnnx(source, shapes, dtype)
+        ModelKind.TORCHSCRIPT -> if (dtype == ExportDType.FLOAT32) programFromTorchScript(source, shapes) else throw ConversionException("${source.fileName}: $TORCHSCRIPT_DTYPE")
+        ModelKind.PROGRAM -> source
+        else -> throw ConversionException("$source is $kind: models are converted from ONNX, an ExportedProgram or TorchScript")
+    }
 
     /** ExportedProgram -> .pte + .ptd, cached. */
     public fun pteFromProgram(program: Path, backend: PteBackend = PteBackend.XNNPACK, externalWeights: Boolean = true): PteFiles {
@@ -232,8 +251,8 @@ public class ModelPipeline(
     // cached. A converter's refusal is remembered as in the cached conversions.
 
     /**
-     * ONNX -> ExportedProgram (cached) -> `.pte` at [output], with its `.ptd` and `.meta.json` beside it; an
-     * ExportedProgram [source] is lowered as it is.
+     * [source] (ONNX, TorchScript or an ExportedProgram) -> ExportedProgram (cached) -> `.pte` at [output], with its `.ptd` and
+     * `.meta.json` beside it.
      */
     public fun writePte(
         source: Path,
@@ -241,61 +260,58 @@ public class ModelPipeline(
         shapes: Shapes = Shapes(),
         backend: PteBackend = PteBackend.XNNPACK,
         dtype: ExportDType = ExportDType.FLOAT32,
-    ): PteFiles = when (ModelKind.of(source)) {
-        ModelKind.ONNX -> {
-            val inputs = inputsOf(source, Target.PTE, shapes, dtype)
-            remembering(routeKey(Target.PTE, source, inputs, dtype, backend)) { lowered(programFromOnnx(source, shapes, dtype), output, backend) }
-        }
-        ModelKind.PROGRAM -> lowered(source, output, backend)
-        else -> throw ConversionException("$source is ${ModelKind.of(source)}: a .pte is made from ONNX or an ExportedProgram")
+    ): PteFiles = through(Target.PTE, source, shapes, dtype, backend) { program ->
+        conversionCount.incrementAndGet()
+        converters.programToPte(program, output, backend)
     }
 
-    private fun lowered(program: Path, output: Path, backend: PteBackend): PteFiles =
-        remembering(routeKey(Target.PTE, program, null, null, backend)) {
-            conversionCount.incrementAndGet()
-            converters.programToPte(program, output, backend)
-        }
+    /** [source] (ONNX, TorchScript or an ExportedProgram) -> ExportedProgram (cached) -> CoreML `.mlpackage` at [output] (macOS). */
+    public fun writeMlpackage(source: Path, output: Path, shapes: Shapes = Shapes()): Path = through(Target.COREML, source, shapes, ExportDType.FLOAT32, null) { program ->
+        conversionCount.incrementAndGet()
+        converters.programToCoreML(program, output)
+    }
 
-    /** ONNX -> ExportedProgram (cached) -> CoreML `.mlpackage` at [output]; an ExportedProgram [source] is lowered as it is (macOS). */
-    public fun writeMlpackage(source: Path, output: Path, shapes: Shapes = Shapes()): Path {
-        val program = when (ModelKind.of(source)) {
-            ModelKind.ONNX -> programFromOnnx(source, shapes)
-            ModelKind.PROGRAM -> source
-            else -> throw ConversionException("$source is ${ModelKind.of(source)}: an .mlpackage is made from ONNX or an ExportedProgram")
-        }
-        return remembering(routeKey(Target.COREML, program, null, null, null)) {
+    /** [source] (ONNX, TorchScript or an ExportedProgram) -> AOTInductor package at [output]; ONNX in one step. */
+    public fun writeAoti(source: Path, output: Path, shapes: Shapes = Shapes(), dtype: ExportDType = ExportDType.FLOAT32): Path {
+        if (ModelKind.of(source) != ModelKind.ONNX) return through(Target.AOTI, source, shapes, dtype, null) { program ->
             conversionCount.incrementAndGet()
-            converters.programToCoreML(program, output)
+            converters.programToAoti(program, output)
+        }
+        val inputs = inputsOf(source, Target.AOTI, shapes, dtype)
+        return remembering(routeKey(Target.AOTI, source, inputs, dtype, null)) {
+            conversionCount.incrementAndGet()
+            converters.onnxToAoti(source, output, inputs, dtype)
         }
     }
 
-    /** ONNX -> AOTInductor package at [output]. */
-    public fun writeAoti(onnx: Path, output: Path, shapes: Shapes = Shapes(), dtype: ExportDType = ExportDType.FLOAT32): Path {
-        val inputs = inputsOf(onnx, Target.AOTI, shapes, dtype)
-        return remembering(routeKey(Target.AOTI, onnx, inputs, dtype, null)) {
+    /** [source] (ONNX or TorchScript) -> ExportedProgram at [output]. */
+    public fun writeProgram(source: Path, output: Path, shapes: Shapes = Shapes(), dtype: ExportDType = ExportDType.FLOAT32): Path {
+        val inputs = inputsOf(source, Target.PROGRAM, shapes, dtype)
+        val torchscript = ModelKind.of(source) == ModelKind.TORCHSCRIPT
+        if (torchscript && dtype != ExportDType.FLOAT32) throw ConversionException("${source.fileName}: $TORCHSCRIPT_DTYPE")
+        return remembering(routeKey(Target.PROGRAM, source, inputs, dtype, null)) {
             conversionCount.incrementAndGet()
-            converters.onnxToAoti(onnx, output, inputs, dtype)
+            if (torchscript) converters.torchScriptToProgram(source, output, inputs) else converters.onnxToProgram(source, output, inputs, dtype)
         }
     }
 
-    /** ONNX -> ExportedProgram at [output]. */
-    public fun writeProgram(onnx: Path, output: Path, shapes: Shapes = Shapes(), dtype: ExportDType = ExportDType.FLOAT32): Path {
-        val inputs = inputsOf(onnx, Target.PROGRAM, shapes, dtype)
-        return remembering(routeKey(Target.PROGRAM, onnx, inputs, dtype, null)) {
-            conversionCount.incrementAndGet()
-            converters.onnxToProgram(onnx, output, inputs, dtype)
-        }
+    /** [last] on the ExportedProgram of [source]; what fails is remembered for the program and for the model it was made from */
+    private fun <T> through(target: Target, source: Path, shapes: Shapes, dtype: ExportDType, backend: PteBackend?, last: (Path) -> T): T {
+        fun lowered(program: Path) = remembering(routeKey(target, program, null, null, backend)) { last(program) }
+        if (ModelKind.of(source) !in setOf(ModelKind.ONNX, ModelKind.TORCHSCRIPT)) return lowered(programFrom(source, shapes, dtype))
+        val inputs = inputsOf(source, target, shapes, dtype)
+        return remembering(routeKey(target, source, inputs, dtype, backend)) { lowered(programFrom(source, shapes, dtype)) }
     }
 
-    /** The inputs a conversion of [onnx] to [target] takes; refused with the rules' reasons when it can't be converted */
-    private fun inputsOf(onnx: Path, target: Target, shapes: Shapes, dtype: ExportDType): List<InputPlan> {
-        val digest = digest(onnx)
+    /** The inputs a conversion of [source] to [target] takes; refused with the rules' reasons when it can't be converted */
+    private fun inputsOf(source: Path, target: Target, shapes: Shapes, dtype: ExportDType): List<InputPlan> {
+        val digest = digest(source)
         val problems = Rules.problems(digest, target)
-        if (problems.isNotEmpty()) throw ConversionException("${onnx.fileName} can't be converted to ${target.label}: ${problems.joinToString("; ")}")
+        if (problems.isNotEmpty()) throw ConversionException("${source.fileName} can't be converted to ${target.label}: ${problems.joinToString("; ")}")
         return try {
             Rules.inputs(digest, shapes, dtype)
         } catch (e: IllegalArgumentException) {
-            throw ConversionException("${onnx.fileName}: ${e.message}")
+            throw ConversionException("${source.fileName}: ${e.message}")
         }
     }
 
@@ -334,7 +350,7 @@ public class ModelPipeline(
 
     /** [source] as the reference its conversions are checked against: ONNX on ONNX Runtime, a .pt2 or TorchScript in PyTorch */
     public fun reference(source: Path): RuntimeModel = when (val kind = ModelKind.of(source)) {
-        ModelKind.ONNX -> OnnxReference(source)
+        ModelKind.ONNX -> OnnxReference(source, cache = digest(source).cache)
         ModelKind.PROGRAM -> TorchReference(source, "program", layout.onnxEnv.worker, digest(source))
         ModelKind.TORCHSCRIPT -> TorchReference(source, "torchscript", layout.onnxEnv.worker, digest(source))
         else -> throw IllegalArgumentException("$source is $kind, compiled: it is checked against what it was converted from")
@@ -365,7 +381,7 @@ public class ModelPipeline(
         return try {
             // Only where both sides compute in float32: the other limits already allow for rounding
             val exact = kind == ModelKind.ONNX && candidate.runtime != "coreml" && !digest.halfPrecision && !digest.quantized && dtype == ExportDType.FLOAT32
-            val again = if (exact) ({ OnnxReference(source, optimized = false) }) else null
+            val again = if (exact) ({ OnnxReference(source, optimized = false, digest.cache) }) else null
             reference(source).use { Verifier.compare(it, candidate, inputs, Rules.tolerance(digest, candidate.runtime, dtype), again) }
         } catch (e: Exception) {
             Verification(false, "its source couldn't be run to compare with: ${e.message}", emptyList(), null)
@@ -416,6 +432,7 @@ public class ModelPipeline(
     private fun inputsKey(inputs: List<InputPlan>): String = inputs.joinToString(";") { "${it.name}:${it.dtype}:${it.shape}:${it.fill}:${it.high}" }
 
     private companion object {
+        const val TORCHSCRIPT_DTYPE = "TorchScript keeps the types it was saved in; dtype is for ONNX"
         const val PROGRAM = "program.pt2"
         const val PTE = "model.pte"
         const val PTD = "model.ptd"

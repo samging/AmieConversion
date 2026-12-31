@@ -1,15 +1,18 @@
 # Conversions: from → to
 
 Every conversion passes through one shared format: the **ExportedProgram** `.pt2`, which is what
-`torch.export.save` writes. Anything that becomes an ExportedProgram can become an ExecuTorch `.pte` or a
-CoreML `.mlpackage`.
+`torch.export.save` writes. Anything that becomes an ExportedProgram can become an ExecuTorch `.pte`, a
+CoreML `.mlpackage` or an AOTInductor package. ONNX, TorchScript `.pt`, a GGUF and a PyTorch model all do.
 
 ```
  PyTorch nn.Module ──torch.export.save──┐
+ TorchScript .pt ──TS2EPConverter───────┤
+ model.gguf ──llm2pte───────────────────┤
                                         ▼
  model.onnx ──AOTI4onnx──▶ ExportedProgram .pt2 ──pt2Topte─────▶ model.pte + model.ptd ──▶ C++ runtime / Kotlin
      │                                    └────pt2ToMlmodel──▶ model.mlpackage (CoreML, macOS)
-     └──AOTI4onnx (--aoti) ───▶ AOTInductor .pt2 ──▶ libaoti_runtime (libtorch) / Kotlin
+     │                                    └────AOTInductor───┐
+     └──AOTI4onnx (--aoti) ──────────────────────────────────┴▶ AOTInductor .pt2 ──▶ libaoti_runtime (libtorch) / Kotlin
 ```
 
 ## At a glance
@@ -22,6 +25,9 @@ CoreML `.mlpackage`.
 | `.onnx` | AOTInductor `.pt2` | `./convert.sh model.onnx compiled.pt2 --aoti --shape 1,3,224,224` | AOTI4onnx |
 | ExportedProgram `.pt2` | `.pte` + `.ptd` | `./convert.sh program.pt2 model.pte` | pt2Topte |
 | ExportedProgram `.pt2` | `.mlpackage` | `./convert.sh program.pt2 model.mlpackage` | pt2ToMlmodel |
+| ExportedProgram `.pt2` | AOTInductor `.pt2` | `./convert.sh program.pt2 compiled.pt2 --aoti` | AOTI4onnx's PyTorch |
+| TorchScript `.pt` | `.pt2`, `.pte` + `.ptd`, `.mlpackage`, AOTInductor `.pt2` | `./convert.sh model.pt model.pte --shape 1,3,224,224` | AOTI4onnx's PyTorch → as from a `.pt2` |
+| language model `.gguf` | `.mlpackage`, AOTInductor `.pt2` | `./convert.sh model.gguf model.mlpackage --tokens 512`, or Kotlin: `languageModels` (`unpack`, `exportPlain`) | llm2pte → pt2ToMlmodel, AOTI4onnx |
 | language model `.gguf` | ExportedProgram `.pt2`, `.pte` | Kotlin: `pipeline.languageModels` (`unpack`, `exportProgram`, `lower`) | llm2pte |
 | language model `.gguf` with its projector `mmproj.gguf` (Granite Docling, SmolVLM) | `.pte` that reads pictures | Kotlin: `pipeline.languageModels` (`unpackPictures`, `exportPictures`, `referencePictures`) | llm2pte |
 | PyTorch model | ExportedProgram `.pt2` | `torch.export.save(torch.export.export(model, example_inputs), "program.pt2")` | your own code |
@@ -30,7 +36,26 @@ CoreML `.mlpackage`.
 | AOTInductor `.pt2` | outputs | Kotlin: `pipeline.loadAoti(path)` | AOTI runtime (libtorch) |
 
 Converting **out of** a `.pte`, `.mlpackage` or AOTInductor `.pt2` is not possible. Those are compiled
-formats with no graph left to convert. Keep the `.onnx` or the ExportedProgram as your source.
+formats with no graph left to convert. Keep the `.onnx`, the `.pt`, the GGUF or the ExportedProgram as your source.
+
+**TorchScript** says no shapes. They are read from the weights an input first goes into: the channels of a convolution, the
+width of a matrix, an embedding's ids. Height and width come from the configs beside the file, else 224, or give `--shape`.
+A `.pt` written by `torch.save` holds weights or a pickled object, no graph, and is refused.
+
+**A GGUF** becomes two kinds of program. The `.pt2` and `.pte` use ExecuTorch's LLM kernels, 8 or 4 bit weights and a cache
+kept inside. CoreML and AOTInductor have none of those kernels: theirs is `forward(input_ids [1, n], position_ids [1, n])` in float,
+which gives the logits after the last token and reads the whole text again for each one. Good for a small model; Vektor
+takes up to 1.5B parameters there. A T5 and a model that reads pictures are `.pte` only (the latter converts as a text model).
+
+**An ONNX text generator** (a decoder with `past_key_values.*` inputs) converts without its cache: the program reads the whole
+text at each run and gives the logits after the last token. ONNX Runtime's own operators in it (`GroupQueryAttention`,
+`RotaryEmbedding`, `SimplifiedLayerNormalization`, `SkipSimplifiedLayerNormalization`) have converters; `MatMulNBits`, of the
+4-bit files, has none.
+
+**GELU and RMS norm.** XNNPACK and coremltools take GELU's tanh form for the exact one, and coremltools scales an RMS norm's
+input without its epsilon. Both are written out in plain operators before the lowering, so a Gemma answers as its source does.
+CoreML computes in float16; when a run on the example inputs has values that float16 can't hold, all but the operators with
+the weights compute in float32.
 
 `convert.sh` chooses the converter from the two file extensions and runs each one in that converter's own
 environment. Progress goes to stderr. The last lines on stdout are the files it wrote. When the input is ONNX and
@@ -41,11 +66,12 @@ the output is a `.pte` or `.mlpackage`, the intermediate ExportedProgram is kept
 
 | Option | Applies to | Meaning |
 |---|---|---|
-| `--shape 1,3,224,224` | `.onnx` input | Static input shape. Default: the model's own shape, with dynamic dimensions set to 1. Pass it whenever the model has dynamic dimensions. |
+| `--shape 1,3,224,224` | `.onnx`, `.pt` input | Static input shape. Default: the model's own shape, with dynamic dimensions set to 1. Pass it whenever the model has dynamic dimensions. |
 | `--backend xnnpack\|portable` | `.pte` output | `xnnpack` (default) hands supported ops to XNNPACK, which is fast on CPU. `portable` uses only ExecuTorch's own kernels. |
 | `--weights external\|embedded` | `.pte` output | `external` (default) puts the weights in `<name>.ptd` next to the `.pte`. `embedded` keeps them inside the `.pte`. |
 | `--verify` | `.pte` output | Runs the result in ExecuTorch's Python runtime and compares it with the ExportedProgram. |
-| `--aoti` | `.onnx` → `.pt2` | Writes an AOTInductor package, compiled for libtorch, instead of an ExportedProgram. |
+| `--tokens 512` | `.gguf`, `.pt` input, an `.onnx` text generator | How long a text is, with its answer. Default: 512 for CoreML, AOTInductor and an ONNX, 1024 for ExecuTorch from a GGUF, 128 for a `.pt`. |
+| `--aoti` | any → `.pt2` | Writes an AOTInductor package, compiled for libtorch, instead of an ExportedProgram. |
 
 ## Before the first conversion
 
@@ -131,6 +157,7 @@ is refused before Python converts anything. Every result is cached by content in
 | `.onnx` → ExportedProgram | `pipeline.programFromOnnx(onnx, shapes)` |
 | `.onnx` → `.pte` + `.ptd` | `pipeline.pteFromOnnx(onnx, shapes, backend)` |
 | `.onnx` → loaded model | `pipeline.loadOnnx(onnx, shapes, backend)` |
+| TorchScript `.pt` → ExportedProgram | `pipeline.programFromTorchScript(pt, shapes)`; `writePte`, `writeMlpackage`, `writeAoti` and `writeProgram` take it too |
 | ExportedProgram → `.pte` + `.ptd` | `pipeline.pteFromProgram(program, backend, externalWeights)` |
 | ExportedProgram → loaded model | `pipeline.loadProgram(program, backend)` |
 | `.onnx` → `.mlpackage` | `pipeline.mlpackageFromOnnx(onnx, shapes)` (cached), `pipeline.coreMLFromOnnx(onnx, output)` |
@@ -144,8 +171,8 @@ is refused before Python converts anything. Every result is cached by content in
 
 `inputShape` (a `LongArray`) is still taken for a single-input model: it pins the first input.
 
-For uncached conversions to paths you choose, use `Converters(layout)`: `onnxToProgram`, `programToPte` and
-`programToCoreML`.
+For uncached conversions to paths you choose, use `Converters(layout)`: `onnxToProgram`, `torchScriptToProgram`, `programToPte`,
+`programToCoreML` and `programToAoti`.
 
 ## Versions that must agree
 

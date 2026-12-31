@@ -1,20 +1,25 @@
 {
     "AOTI4onnx": {
-        "path": "urmom69",
-        "virtual_env": null,
-        "install_script" : null,
-      "url": "https://github.com/samging/AOTI4onnx/tree/main"
+        "path": "AOTI4onnx",
+        "virtual_env": "AOTI4onnx/.venv",
+        "install_script": "AOTI4onnx/downloadNCONV_A.sh",
+        "url": "https://github.com/samging/AOTI4onnx/tree/main"
     },
     "pt2Topte": {
-        "path": null,
-        "virtual_env": null,
-      "install_script" : null,
-      "url": "https://github.com/samging/pt2Topte/tree/main"
+        "path": "pt2Topte",
+        "virtual_env": "pt2Topte/.venv",
+        "install_script": "pt2Topte/downloadNCONV_B.sh",
+        "url": "https://github.com/samging/pt2Topte/tree/main"
     },
     "pt2ToMlmodel": {
-        "path": null,
-        "virtual_env": null,
-        "install_script" : null,
+        "path": "pt2ToMlmodel",
+        "virtual_env": "pt2ToMlmodel/venv",
+        "install_script": "pt2ToMlmodel/downloadNCONV_C.sh",
         "url": "https://github.com/samging/AmieConversion/tree/CoreML/pt2ToMlmodel"
+    },
+    "llm2pte": {
+        "path": "llm2pte",
+        "virtual_env": "llm2pte/.venv",
+        "install_script": "llm2pte/downloadNCONV_D.sh"
     }
 }
