@@ -327,7 +327,11 @@ public class ModelPipeline(
 
     public fun loadPte(files: PteFiles): Model = runtime.load(files.pte, files.ptd)
 
-    public fun loadPte(pte: Path, ptd: List<Path> = emptyList()): Model = runtime.load(pte, ptd)
+    /** [threads]: the CPU threads it runs on, null for as many as the processor has fast cores */
+    public fun loadPte(pte: Path, ptd: List<Path> = emptyList(), threads: Int? = null): Model = runtime.load(pte, ptd, threads)
+
+    /** [loadPte] with its packed weights in the file [packed] and not in memory ([ExecuTorchRuntime.loadBounded]) */
+    public fun loadPteBounded(pte: Path, packed: Path, ptd: List<Path> = emptyList(), threads: Int? = null): Model = runtime.loadBounded(pte, packed, ptd, threads)
 
     public fun loadCoreML(path: Path, units: ComputeUnits = ComputeUnits.ALL): CoreMLModel = coreml.load(path, units)
 

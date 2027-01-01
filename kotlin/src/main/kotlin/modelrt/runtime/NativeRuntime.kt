@@ -15,7 +15,9 @@ public class NativeRuntimeException(message: String) : RuntimeException(message)
  */
 internal class NativeRuntime(libraryPath: Path) :
     NativeLibrary(libraryPath, "pte_last_error", "rebuild it with runtime/build.sh") {
-    val load = bind("pte_model_load", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_LONG))
+    val load = bind("pte_model_load_with", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT))
+    val threads = bind("pte_model_threads", FunctionDescriptor.of(JAVA_INT, ADDRESS))
+    val packed = bind("pte_model_packed", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS))
     val free = bind("pte_model_free", FunctionDescriptor.ofVoid(ADDRESS))
     val numMethods = bind("pte_model_num_methods", FunctionDescriptor.of(JAVA_INT, ADDRESS))
     val methodName = bind("pte_model_method_name", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_LONG))

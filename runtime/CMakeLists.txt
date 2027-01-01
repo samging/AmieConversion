@@ -55,6 +55,13 @@ set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 
 add_subdirectory("${EXECUTORCH_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/executorch" EXCLUDE_FROM_ALL)
 
+# Attention's matrices by Apple's Accelerate and not by Eigen: ExecuTorch's code has it, its CMake build no option for it. A
+# language model answers faster. It rounds otherwise, so a text can go on in other words; it predicts one as well.
+if(APPLE)
+  target_compile_definitions(cpublas PRIVATE ET_BUILD_FOR_APPLE)
+  target_link_libraries(cpublas PUBLIC "-framework Accelerate")
+endif()
+
 # Kernels and backends register themselves from static constructors, which the linker drops unless the
 # whole archive is loaded.
 executorch_target_link_options_shared_lib(optimized_native_cpu_ops_lib)
@@ -87,6 +94,7 @@ target_link_libraries(
 if(PTE_WITH_XNNPACK)
   executorch_target_link_options_shared_lib(xnnpack_backend)
   target_link_libraries(pte_runtime PRIVATE xnnpack_backend)
+  target_compile_definitions(pte_runtime PRIVATE PTE_WITH_XNNPACK=1)
 endif()
 # Only the pte_* functions are exported; ExecuTorch, XNNPACK and flatbuffers symbols stay private, so they
 # cannot clash with other native libraries loaded into the same JVM.

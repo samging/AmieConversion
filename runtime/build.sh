@@ -2,8 +2,9 @@
 # Builds libpte_runtime (ExecuTorch, statically linked; CoreML on macOS) and the pte_run smoke tool, then
 # libaoti_runtime (AOTInductor packages) against the libtorch of AOTI4onnx's environment, when it has one.
 #
-# ExecuTorch is fetched into third_party/executorch at ET_VERSION, which must match the executorch package
-# pinned in pt2Topte/requirements.txt: the .pte files that converter writes are read by this runtime.
+# ExecuTorch is fetched into third_party/executorch at ET_VERSION, which must not be older than the executorch package
+# pinned in pt2Topte/requirements.txt and llm2pte/requirements.txt: ExecuTorch reads the .pte files of earlier versions.
+# 1.7.0 keeps XNNPACK's packed weights in a file (pte_model_load_with), which 1.2.0 can't.
 # ExecuTorch's build generates its kernel registrations with Python; it uses pt2Topte's environment
 # (run ../setupEnvs.sh pt2Topte first), so no package is installed anywhere else.
 #
@@ -15,8 +16,12 @@ set -euo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 root="$(dirname -- "$here")"
-et_version="${ET_VERSION:-v1.2.0}"
+et_version="${ET_VERSION:-v1.7.0}"
 et_dir="$here/third_party/executorch"
+# On a Mac, a newer pthreadpool than ExecuTorch's. Its workers wait for the next piece of work spinning, then asleep; the
+# one of ExecuTorch 1.7.0 spins holding the lock the others need, so they sleep between any two operators of a model. Let go
+# of it once ExecuTorch has this commit itself, but keep the longer spinning (below).
+pthreadpool_commit="9d51f1e8a0dfe61fa3def14b11a06f0073c8a803"
 build_dir="$here/build"
 python="${PTE_BUILD_PYTHON:-$root/pt2Topte/.venv/bin/python}"
 
@@ -58,12 +63,29 @@ if [[ ! -x "$python" ]]; then
     exit 1
 fi
 
+# One of another version becomes this one in its place
+if [[ -f "$et_dir/CMakeLists.txt" && "$(git -C "$et_dir" rev-parse HEAD)" != "$(git -C "$et_dir" rev-parse --quiet --verify "refs/tags/$et_version^{commit}")" ]]; then
+    echo "fetching ExecuTorch $et_version in place of the version that is here" >&2
+    git -C "$et_dir" fetch --depth 1 origin tag "$et_version" 2>/dev/null || git -C "$et_dir" fetch --depth 1 origin "$et_version"
+    git -C "$et_dir" checkout --force FETCH_HEAD
+fi
 if [[ ! -f "$et_dir/CMakeLists.txt" ]]; then
     echo "fetching ExecuTorch $et_version" >&2
     mkdir -p "$(dirname -- "$et_dir")"
     git clone --depth 1 --branch "$et_version" https://github.com/pytorch/executorch.git "$et_dir"
 fi
-git -C "$et_dir" submodule update --init --depth 1 --jobs 8 "${et_submodules[@]}"
+# --force: pthreadpool is at another commit, and changed, after an earlier build
+git -C "$et_dir" submodule update --init --force --depth 1 --jobs 8 "${et_submodules[@]}"
+if [[ "$os" == macos ]]; then
+    pool="$et_dir/backends/xnnpack/third-party/pthreadpool"
+    git -C "$pool" fetch --quiet --depth 1 origin "$pthreadpool_commit"
+    git -C "$pool" checkout --quiet --force "$pthreadpool_commit"
+    # It spins as long as it does on Android, a hundred times longer than elsewhere: an operator of a model takes less time
+    # than waking a thread. No option of its build says it. A small language model answers a fifth faster
+    spinning="$pool/src/threadpool-common.h"
+    sed 's/^#if defined(__ANDROID__)$/#if defined(__ANDROID__) || defined(__APPLE__)/' "$spinning" > "$spinning.new" && mv "$spinning.new" "$spinning"
+    [[ "$(grep -c '^#if defined(__ANDROID__) || defined(__APPLE__)$' "$spinning")" == 1 ]] || { echo "pthreadpool $pthreadpool_commit sets its spinning elsewhere than in $spinning" >&2; exit 1; }
+fi
 
 generator=()
 command -v ninja >/dev/null && generator=(-G Ninja)
