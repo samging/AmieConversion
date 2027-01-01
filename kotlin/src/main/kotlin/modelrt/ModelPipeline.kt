@@ -23,6 +23,7 @@ import modelrt.runtime.ComputeUnits
 import modelrt.runtime.CoreMLModel
 import modelrt.runtime.CoreMLRuntime
 import modelrt.runtime.ExecuTorchRuntime
+import modelrt.runtime.MlxRuntime
 import modelrt.runtime.Model
 import modelrt.runtime.RuntimeModel
 import modelrt.verify.OnnxReference
@@ -61,6 +62,9 @@ public class ModelPipeline(
 
     /** The CoreML engine (macOS), in the same library as [runtime], loaded on first use. */
     public val coreml: CoreMLRuntime by lazy { CoreMLRuntime.default(layout.root) }
+
+    /** ExecuTorch on a Mac's GPU, on MLX, loaded on first use; [MlxRuntime.unavailable] says whether it can be */
+    public val mlx: MlxRuntime by lazy { MlxRuntime.default(layout) }
 
     /** The AOTInductor engine, libaoti_runtime on libtorch, loaded on first use. */
     public val aoti: AotiRuntime by lazy { AotiRuntime.default(layout.root) }

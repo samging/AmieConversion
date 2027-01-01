@@ -655,6 +655,11 @@ def _export_pair(source: str, output: str, max_seq_len: int, qlinear: str) -> di
     return pairs.export(source, output, max_seq_len, qlinear)
 
 
+def _export_mlx(**args) -> dict:
+    from amieconv import mlx
+    return mlx._export_mlx(**args)
+
+
 def reference_pair(source: str) -> dict:
     """What the program of [source] is checked against ([pairs.reference]), in a process of its own"""
     return _alone("reference_pair", Path(source), source=source)

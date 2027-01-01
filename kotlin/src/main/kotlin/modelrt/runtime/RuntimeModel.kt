@@ -125,6 +125,11 @@ internal open class NativeLibrary(val libraryPath: Path, private val errorFuncti
         private fun extracted(name: String): Path? = extractedLibraries.computeIfAbsent(name) {
             val resource = "/native/${platform()}/$name"
             val bytes = NativeLibrary::class.java.getResourceAsStream(resource)?.use { it.readAllBytes() } ?: return@computeIfAbsent java.util.Optional.empty()
+            java.util.Optional.of(kept(name, bytes))
+        }.orElse(null)
+
+        /** The file [name] of [bytes] in the folder of its content, written when it isn't there */
+        fun kept(name: String, bytes: ByteArray): Path {
             val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
             val root = System.getenv("MODELRT_CACHE_DIR")?.let(Path::of) ?: Path.of(System.getProperty("user.home"), ".cache", "modelrt")
             val file = root.resolve("native").resolve(sha).resolve(name)
@@ -134,8 +139,8 @@ internal open class NativeLibrary(val libraryPath: Path, private val errorFuncti
                 Files.write(part, bytes)
                 Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             }
-            java.util.Optional.of(file)
-        }.orElse(null)
+            return file
+        }
 
         fun platform(): String {
             val os = System.getProperty("os.name").lowercase()

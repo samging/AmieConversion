@@ -2,6 +2,7 @@ package modelrt
 
 import modelrt.convert.ConversionException
 import modelrt.convert.ConverterLayout
+import modelrt.convert.PythonEnv
 import modelrt.verify.Verification
 import java.nio.file.Files
 import java.nio.file.Path
@@ -34,9 +35,8 @@ public data class PairReference(val ids: LongArray, val written: LongArray, val 
 public class LanguageModels(private val layout: ConverterLayout) {
     /** [repo]'s weights, config and tokenizer, at [revision] (its newest when null); HF_TOKEN for a gated repo */
     public fun download(repo: String, revision: String? = null): LlmSource {
-        requireEnv()
         @Suppress("UNCHECKED_CAST")
-        val r = layout.llmEnv.worker.call("amieconv.llm", "download", mapOf("repo" to repo, "revision" to revision), Duration.ofHours(3)) as Map<String, Any?>
+        val r = weightsEnv().worker.call("amieconv.llm", "download", mapOf("repo" to repo, "revision" to revision), Duration.ofHours(3)) as Map<String, Any?>
         return LlmSource(repo, Path.of(r["path"] as String), r["revision"] as String)
     }
 
@@ -58,17 +58,15 @@ public class LanguageModels(private val layout: ConverterLayout) {
      * [folder], which is the caller's to delete. Refused (ConversionException) for an architecture or a tokenizer not known
      */
     public fun unpack(gguf: Path, folder: Path): GgufSource {
-        requireEnv()
         @Suppress("UNCHECKED_CAST")
-        val r = layout.llmEnv.worker.call("amieconv.llm", "unpack", mapOf("source" to gguf, "folder" to folder), Duration.ofMinutes(30)) as Map<String, Any?>
+        val r = weightsEnv().worker.call("amieconv.llm", "unpack", mapOf("source" to gguf, "folder" to folder), Duration.ofMinutes(30)) as Map<String, Any?>
         return GgufSource(LlmSource(gguf.fileName.toString(), Path.of(r["path"] as String), "-"), r["architecture"] as String, (r["parameters"] as Number).toLong(), r["quantization"] as String)
     }
 
     /** The kind of [gguf], a projector (the "mmproj" beside a GGUF that reads pictures), and whether [unpackPictures] reads it */
     public fun projector(gguf: Path): Pair<String, Boolean> {
-        requireEnv()
         @Suppress("UNCHECKED_CAST")
-        val r = layout.llmEnv.worker.call("amieconv.pictures", "projector", mapOf("source" to gguf), Duration.ofMinutes(5)) as Map<String, Any?>
+        val r = weightsEnv().worker.call("amieconv.pictures", "projector", mapOf("source" to gguf), Duration.ofMinutes(5)) as Map<String, Any?>
         return r["kind"] as String to (r["read"] as Boolean)
     }
 
@@ -155,6 +153,23 @@ public class LanguageModels(private val layout: ConverterLayout) {
         return (r["seconds"] as Number).toDouble()
     }
 
+    /**
+     * [source] as [output], a .pte for the GPU of a Mac with Apple silicon, which [modelrt.runtime.MlxRuntime] runs: `forward(input_ids [1, n],
+     * cache_position [n])`, the scores after the last token. [qlinear] is "8w" or "4w", the bits of its matrices. It computes in
+     * [dtype], "bf16" or "fp16"; a model whose values don't fit in float16 (a Gemma) in bf16 whatever is asked. [maxSeqLen] is what
+     * it keeps when nobody says otherwise as it is opened
+     */
+    public fun exportMlx(source: LlmSource, output: Path, maxSeqLen: Int = 1024, qlinear: String = "8w", dtype: String = "bf16"): LlmProgram {
+        if (!Files.isExecutable(layout.mlxEnv.python)) throw ConversionException("no llm2mlx environment at ${layout.mlxConverter}: setupEnvs.sh llm2mlx in AmieConversion makes it, on a Mac with Apple silicon")
+        output.toAbsolutePath().parent?.let { Files.createDirectories(it) }
+        @Suppress("UNCHECKED_CAST")
+        val r = layout.mlxEnv.worker.call(
+            "amieconv.mlx", "export", mapOf("source" to source.path, "output" to output, "max_seq_len" to maxSeqLen, "qlinear" to qlinear, "dtype" to dtype), Duration.ofHours(2),
+        ) as Map<String, Any?>
+        if (!Files.isRegularFile(output)) throw ConversionException("llm2mlx finished but wrote nothing at $output")
+        return LlmProgram(output, emptyList(), maxSeqLen, qlinear, (r["seconds"] as Number).toDouble())
+    }
+
     /** [program], a .pt2 of [exportProgram], as [output] (a .pte): the files written, the .pte first */
     public fun lower(program: Path, output: Path): List<Path> {
         requireEnv()
@@ -166,10 +181,19 @@ public class LanguageModels(private val layout: ConverterLayout) {
 
     /** The original model on [text], in float32 */
     public fun reference(source: LlmSource, text: String = CHECK_TEXT): LlmReference {
-        requireEnv()
         @Suppress("UNCHECKED_CAST")
-        val r = layout.llmEnv.worker.call("amieconv.llm", "reference", mapOf("source" to source.path, "text" to text), Duration.ofMinutes(30)) as Map<String, Any?>
+        val r = weightsEnv().worker.call("amieconv.llm", "reference", mapOf("source" to source.path, "text" to text), Duration.ofMinutes(30)) as Map<String, Any?>
         return LlmReference((r["ids"] as List<*>).map { (it as Number).toLong() }.toLongArray(), (r["logits"] as List<*>).map { (it as Number).toFloat() }.toFloatArray())
+    }
+
+    /**
+     * The environment that reads weights: llm2pte, which has read every kind of GGUF there is support for, or llm2mlx for one who has
+     * only that, whose later transformers reads the common ones the same
+     */
+    private fun weightsEnv(): PythonEnv {
+        if (!Files.isExecutable(layout.llmEnv.python) && Files.isExecutable(layout.mlxEnv.python)) return layout.mlxEnv
+        requireEnv()
+        return layout.llmEnv
     }
 
     private fun requireEnv() {

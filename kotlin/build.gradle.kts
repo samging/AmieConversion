@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "modelrt"
-version = "0.3.8"
+version = "0.3.9"
 
 repositories { mavenCentral() }
 
@@ -34,11 +34,11 @@ kotlin {
 // The runtime library calls native code; allow it without the JVM's warning.
 val nativeAccess = listOf("--enable-native-access=ALL-UNNAMED")
 
-// Bundle runtime/dist/<os>-<arch>/libpte_runtime.* (runtime/build.sh) as native/<os>-<arch>/ in the jar,
+// Bundle runtime/dist/<os>-<arch>/libpte_runtime.* and a Mac's libpte_mlx_runtime (runtime/build.sh) as native/<os>-<arch>/ in the jar,
 // where ExecuTorchRuntime.default() finds it.
 tasks.processResources {
     from(rootDir.resolve("../runtime/dist")) {
-        include("*/libpte_runtime.*")
+        include("*/libpte_runtime.*", "*/libpte_mlx_runtime.*")
         into("native")
     }
     from(rootDir.resolve("../runtime/dist/licenses")) { into("META-INF/licenses/executorch") }

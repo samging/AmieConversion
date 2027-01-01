@@ -8,6 +8,7 @@ at once, 4 bytes a parameter, so [unpack] writes them one at a time instead. A t
 the model that no tensor fills, stops it: transformers only warns and leaves such a weight random.
 """
 
+import inspect
 import json
 import shutil
 from pathlib import Path
@@ -522,8 +523,10 @@ def unpack(source: str, folder: str) -> dict:
         tied |= {"encoder.embed_tokens.weight", "decoder.embed_tokens.weight"}  # both sides have one table, "shared"
     wanted = {n: tuple(p.shape) for n, p in model.named_parameters() if n not in tied}
     alike = {"qwen35": "qwen3", "mamba": "llama", "k2-horizon": "llama", "falcon-h1": "llama", "granitehybrid": "granite"}
-    names = get_gguf_hf_weights_map(model, alike.get(arch, arch) if arch in _ADDED else None)
     processor = TENSOR_PROCESSORS.get(_ADDED[arch][2] if arch in _ADDED else arch, TensorProcessor)(config=said)
+    # transformers 5.11, which llm2mlx needs, takes the processor as well
+    asked = {"processor": processor} if "processor" in inspect.signature(get_gguf_hf_weights_map).parameters else {}
+    names = get_gguf_hf_weights_map(model, model_type=alike.get(arch, arch) if arch in _ADDED else None, **asked)
 
     shard, held, index, unknown = {}, 0, {}, []
 

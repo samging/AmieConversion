@@ -263,6 +263,12 @@ public class Model internal constructor(
         }
     }
 
+    /** How many tokens it keeps at most, for one [MlxRuntime] loaded; null for any other, whose program doesn't say */
+    public val capacity: Int? by lazy {
+        if (!native.has("pte_model_capacity")) null
+        else withHandle { h -> (native.capacity.invokeWithArguments(h) as Int).also { if (it < 0) native.fail() } }.takeIf { it > 0 }
+    }
+
     /** The CPU threads it runs on: those it was loaded with, and no more than the processor has cores */
     public val threads: Int = withHandle { h -> (native.threads.invokeWithArguments(h) as Int).also { if (it < 0) native.fail() } }
 

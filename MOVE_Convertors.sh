@@ -37,6 +37,13 @@ updateConfigFile() {
     writePathAndEnv llm2pte $INSTALL_PATH/llm2pte/llm2pte .venv
   fi
 
+  # The same for a Mac's GPU, on MLX
+  if [ -d "$CURRENT/llm2mlx" ]; then
+    echo "Moving llm2mlx"
+    mkdir -p $INSTALL_PATH/llm2mlx && mv $CURRENT/llm2mlx/ $INSTALL_PATH/llm2mlx
+    writePathAndEnv llm2mlx $INSTALL_PATH/llm2mlx/llm2mlx .venv
+  fi
+
   # AmieConversion's own Python, which the JVM calls the converters through
   echo "Moving amieconv"
   mkdir -p $INSTALL_PATH && cp -R $CURRENT/amieconv $INSTALL_PATH/
