@@ -1,11 +1,11 @@
-Text generation models with initModOptim() (ExecuTorch), tested 2026-12-20 on macOS arm64
+Text generation models with initModelOptimized() (ExecuTorch), tested 2026-12-20 on macOS arm64
 
-How each was tested: initModOptim("<name>", from = "<repo>") in a scratch AMP folder, as a text model is opened:
+How each was tested: initModelOptimized("<name>", from = "<repo>") in a scratch AMP folder, as a text model is opened:
 the Hugging Face weights downloaded, exported by AmieConversion's llm2pte (KV cache inside the program, 1024 tokens,
 int4 linear layers on XNNPACK, int8 embeddings, ExecuTorch's custom attention), then checked against the original
 weights in float32 (logits at cosine 0.95 or closer, the same next token among its best 5). Then asked
 "Name three colors." (temperature 0, at most 40 tokens), timed on the second ask. Every download and program was
-deleted after its test. For comparison, qwen3-0.6b on ONNX Runtime (initMod) answers a 60-token answer in 2.6 s,
+deleted after its test. For comparison, qwen3-0.6b on ONNX Runtime (initModel) answers a 60-token answer in 2.6 s,
 on ExecuTorch in 1.1 s.
 
 SUPPORTED: they export, work and answer (7)
@@ -38,7 +38,7 @@ NOT TESTED: gated (3)
   google/gemma-3-1b-it                      1.00B   gated: this account has not accepted its licence on the Hub (403)
   meta-llama/Llama-3.2-1B-Instruct          1.24B   gated: this account has not accepted its licence on the Hub (403)
 
-BIGGER MODELS: tried, over this Mac's limit of 6 GB of RAM or its free disk (9), logs in AmieCli/amie/model-tests/big
+BIGGER MODELS: tried, over this Mac's limit of 6 GB of RAM or its free disk (9), logs in AmieCli/vektor/model-tests/big
                                                     round 1                 round 2 (streamed load, see RAM below)
   Qwen/Qwen2.5-1.5B-Instruct                1.54B   6 GB in the export      6.1 GB in torch.export (3.8 GB before it)
   HuggingFaceTB/SmolLM2-1.7B-Instruct       1.71B   6 GB in the export      6.2 GB in torch.export

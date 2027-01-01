@@ -66,7 +66,7 @@ onnx_to_program() {
         run_in AOTI4onnx onnx_aoti/onnx_aoti.py --input "$1" --output "$2" ${shape:+--input-shape "$shape"} >&2
         return
     fi
-    # The export amie makes (amieconv): no compiler is needed for a program
+    # The export Vektor makes (amieconv): no compiler is needed for a program
     run_in AOTI4onnx -c '
 import sys
 root, source, output, shape, tokens = sys.argv[1:]
