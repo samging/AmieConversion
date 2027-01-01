@@ -10,7 +10,8 @@
  *   pte_model_run    -> release with pte_outputs_free
  * Errors: a function returns NULL or a negative status, and the message is kept per thread for pte_last_error.
  * Threads: one model can be called from several threads; runs on one model are serialised, since an ExecuTorch
- * method reuses its planned memory between calls.
+ * method reuses its planned memory between calls. A model runs on the number of CPU threads it was loaded with; ExecuTorch
+ * has one pool of them for the process, so a run of a model with another number waits for the runs going on.
  *
  * dtype codes are ExecuTorch's ScalarType numbers:
  *   0 uint8, 1 int8, 2 int16, 3 int32, 4 int64, 5 float16, 6 float32, 7 float64, 11 bool, 15 bfloat16.
@@ -37,6 +38,23 @@ typedef struct PteOutputs PteOutputs;
 /* Loads a .pte program. ptd_paths lists the .ptd files holding its external weights (n_ptd may be 0).
  * The file is memory-mapped; methods are loaded on first use. Returns NULL on failure. */
 PTE_API PteModel* pte_model_load(const char* pte_path, const char* const* ptd_paths, size_t n_ptd);
+
+/* The same, on `threads` CPU threads: 0 is the default, as many as the processor has fast cores, and more than it has cores
+ * counts as all of them. With a packed_path, which may be NULL, its weights are bounded too: the copies XNNPACK packs for
+ * itself go to that file, of less than 256 characters, and are mapped from it, so the system drops them when it needs the memory and reads them again. A complete
+ * file of an earlier load is used as it is. Every method is then loaded here. ExecuTorch packs into memory when it can't use
+ * the file, and doesn't say so: pte_model_packed tells. The disk must have room for the file: a write into the mapping
+ * without it ends the process. */
+PTE_API PteModel* pte_model_load_with(const char* pte_path, const char* const* ptd_paths, size_t n_ptd,
+                                      const char* packed_path, int32_t threads);
+
+/* The CPU threads the model runs on, or -1 on error. */
+PTE_API int32_t pte_model_threads(PteModel* model);
+
+/* Where the packed weights of a model loaded with a packed_path are, in bytes: mapped from the file, in memory
+ * since the file couldn't be used, and packed again into memory since the file holds them for another runtime or
+ * processor. Returns the errno ExecuTorch met with the file, 0 for none, or -1 on error. */
+PTE_API int32_t pte_model_packed(PteModel* model, int64_t* mapped, int64_t* in_memory, int64_t* again);
 
 PTE_API void pte_model_free(PteModel* model);
 

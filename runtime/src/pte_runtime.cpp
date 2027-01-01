@@ -8,19 +8,37 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#if PTE_WITH_XNNPACK
+#include <executorch/backends/xnnpack/runtime/XNNPACKBackend.h>
+#endif
 #include <executorch/extension/module/module.h>
 #include <executorch/extension/tensor/tensor.h>
+#include <executorch/extension/threadpool/threadpool.h>
+#include <executorch/runtime/backend/backend_options_map.h>
+#include <executorch/runtime/backend/options.h>
 #include <executorch/runtime/core/error.h>
+#include <executorch/runtime/core/hierarchical_allocator.h>
 #include <executorch/runtime/platform/runtime.h>
+
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 
 #ifndef PTE_EXECUTORCH_VERSION
 #define PTE_EXECUTORCH_VERSION "unknown"
@@ -134,17 +152,123 @@ int32_t write_value(const Value& value, int32_t* is_tensor, int32_t* dtype, int6
     return 0;
 }
 
+// The memory a method plans for itself: its KV cache, and room for the most it can answer, which is 0.6 GB of logits for
+// 1024 tokens of a language model that answers one. ExecuTorch's own is filled with zeros and so taken whole; this is the
+// system's, zero as well and taken a page at a time when it is written.
+class PlannedMemory {
+public:
+    explicit PlannedMemory(const MethodMeta& meta) {
+        for (size_t i = 0; i < meta.num_memory_planned_buffers(); ++i) {
+            auto size = static_cast<size_t>(take(meta.memory_planned_buffer_size(i), "the size of a planned buffer"));
+            buffers_.push_back({nullptr, size});
+            if (size == 0) continue;
+#ifdef _WIN32
+            buffers_.back().first = std::calloc(size, 1);
+            if (!buffers_.back().first) fail("no memory for " + std::to_string(size) + " bytes");
+#else
+            void* at = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (at == MAP_FAILED) fail("no memory for " + std::to_string(size) + " bytes");
+            buffers_.back().first = at;
+#endif
+        }
+        for (auto& [at, size] : buffers_) spans_.emplace_back(static_cast<uint8_t*>(at), size);
+        allocator_ = std::make_unique<executorch::runtime::HierarchicalAllocator>(
+            executorch::runtime::Span<executorch::runtime::Span<uint8_t>>(spans_.data(), spans_.size()));
+    }
+    ~PlannedMemory() {
+        for (auto& [at, size] : buffers_) {
+#ifdef _WIN32
+            std::free(at);
+#else
+            if (at) munmap(at, size);
+#endif
+        }
+    }
+    PlannedMemory(const PlannedMemory&) = delete;
+    PlannedMemory& operator=(const PlannedMemory&) = delete;
+    executorch::runtime::HierarchicalAllocator* get() { return allocator_.get(); }
+
+private:
+    std::vector<std::pair<void*, size_t>> buffers_;
+    std::vector<executorch::runtime::Span<uint8_t>> spans_;
+    std::unique_ptr<executorch::runtime::HierarchicalAllocator> allocator_;
+};
+
+executorch::extension::threadpool::ThreadPool& thread_pool() {
+    auto* pool = executorch::extension::threadpool::get_threadpool();
+    if (!pool) fail("ExecuTorch has no thread pool here");
+    return *pool;
+}
+
+// The threads of a model nobody chose a number for: ExecuTorch's own, one per fast core. It takes the cores of an Apple
+// processor it doesn't know for fast ones, all ten of an M5 with four, and the slow ones make the others wait at every
+// operator. There it is half as many again as the fast ones, which was as fast as any number for big models and small.
+uint32_t default_threads() {
+    static const uint32_t threads = [] {
+        auto count = static_cast<uint32_t>(std::max<size_t>(thread_pool().get_thread_count(), 1));
+#ifdef __APPLE__
+        int32_t fast = 0;
+        size_t size = sizeof(fast);
+        char second[32] = {};
+        size_t length = sizeof(second) - 1;
+        if (sysctlbyname("hw.perflevel0.physicalcpu", &fast, &size, nullptr, 0) == 0 && fast > 0 &&
+            sysctlbyname("hw.perflevel1.name", second, &length, nullptr, 0) == 0 && std::strcmp(second, "Efficiency") == 0) {
+            count = std::min(count, static_cast<uint32_t>(fast + (fast + 1) / 2));
+        }
+#endif
+        return count;
+    }();
+    return threads;
+}
+
+// ExecuTorch's pool with as many threads as a model runs on, while it loads or runs. The pool is the process's and may be
+// replaced only while nothing runs on it: models of one number run side by side, one of another waits for them.
+class ThreadsInUse {
+public:
+    explicit ThreadsInUse(uint32_t threads) : shared_(in_use()) {
+        if (thread_pool().get_thread_count() == threads) return;
+        shared_.unlock();
+        alone_ = std::unique_lock<std::shared_mutex>(in_use());
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+        if (!thread_pool()._unsafe_reset_threadpool(threads)) fail("no thread pool of " + std::to_string(threads));
+#pragma GCC diagnostic pop
+    }
+
+private:
+    static std::shared_mutex& in_use() {
+        static std::shared_mutex mutex;
+        return mutex;
+    }
+    std::shared_lock<std::shared_mutex> shared_;
+    std::unique_lock<std::shared_mutex> alone_;
+};
+
 }  // namespace
 
 struct PteModel {
+    // What the backends are told as their parts load, which is at a method's first use: kept as long as the module
+    executorch::runtime::BackendOptions<2> xnnpack_options;
+    executorch::runtime::LoadBackendOptionsMap backend_options;
+    std::unordered_map<std::string, std::unique_ptr<PlannedMemory>> planned;
     std::unique_ptr<Module> module;
     std::vector<std::string> method_names;
     bool has_data_files = false;
+    std::string packed_path;  // empty: its packed weights are in memory
+    uint32_t threads = 1;
     std::mutex mutex;
 
     MethodMeta meta(const char* method) {
         if (!method) fail("null method name");
         return take(module->method_meta(method), std::string("method_meta(") + method + ")");
+    }
+
+    // Loads [method] in memory of its own, unless it is loaded
+    void load(const std::string& method) {
+        if (module->is_method_loaded(method)) return;
+        auto memory = std::make_unique<PlannedMemory>(meta(method.c_str()));
+        check(module->load_method(method, memory->get()), "loading " + method);
+        planned[method] = std::move(memory);
     }
 };
 
@@ -190,8 +314,13 @@ struct PteOutputs {
 extern "C" {
 
 PteModel* pte_model_load(const char* pte_path, const char* const* ptd_paths, size_t n_ptd) {
+    return pte_model_load_with(pte_path, ptd_paths, n_ptd, nullptr, 0);
+}
+
+PteModel* pte_model_load_with(const char* pte_path, const char* const* ptd_paths, size_t n_ptd, const char* packed_path, int32_t threads) {
     return guarded<PteModel*>(nullptr, [&]() -> PteModel* {
         if (!pte_path) fail("null .pte path");
+        if (threads < 0) fail("a model runs on 1 thread or more, not " + std::to_string(threads));
         executorch::runtime::runtime_init();
 
         std::vector<std::string> data_files;
@@ -207,14 +336,62 @@ PteModel* pte_model_load(const char* pte_path, const char* const* ptd_paths, siz
         const bool has_data_files = !data_files.empty();
 
         auto model = std::make_unique<PteModel>();
+        const uint32_t by_default = default_threads();
+        const uint32_t cores = std::max(std::thread::hardware_concurrency(), by_default);
+        model->threads = threads == 0 ? by_default : std::min(static_cast<uint32_t>(threads), cores);
         model->module = std::make_unique<Module>(pte_path, std::move(data_files), Module::LoadMode::Mmap);
-        check(model->module->load(), std::string("loading ") + pte_path);
+        if (packed_path) {
+            // ExecuTorch cuts a longer value without a word, and the file would be another
+            if (std::strlen(packed_path) >= executorch::runtime::kMaxOptionValueLength)
+                fail(std::string("the path of the packed weights is over ") + std::to_string(executorch::runtime::kMaxOptionValueLength - 1) + " characters: " + packed_path);
+            model->packed_path = packed_path;
+            check(model->xnnpack_options.set_option("weight_cache_enabled", true), "asking for XNNPACK's weight cache");
+            check(model->xnnpack_options.set_option("packed_cache_path", packed_path), std::string("the path ") + packed_path);
+            check(model->backend_options.set_options("XnnpackBackend", model->xnnpack_options.view()), "XNNPACK's options");
+            check(model->module->load(model->backend_options), std::string("loading ") + pte_path);
+        } else {
+            check(model->module->load(), std::string("loading ") + pte_path);
+        }
         for (const auto& name : take(model->module->method_names(), "method_names")) {
             model->method_names.push_back(name);
         }
         model->has_data_files = has_data_files;
         if (!has_data_files) require_embedded_delegate_weights(*model, pte_path);
+        // The weights are packed as a method loads: now, so that the caller can ask where they went (pte_model_packed)
+        if (packed_path) {
+            ThreadsInUse pool(model->threads);
+            for (const auto& name : model->method_names) model->load(name);
+        }
         return model.release();
+    });
+}
+
+int32_t pte_model_threads(PteModel* model) {
+    return guarded<int32_t>(-1, [&]() -> int32_t {
+        if (!model) fail("null model");
+        return static_cast<int32_t>(model->threads);
+    });
+}
+
+int32_t pte_model_packed(PteModel* model, int64_t* mapped, int64_t* in_memory, int64_t* again) {
+    return guarded<int32_t>(-1, [&]() -> int32_t {
+        if (!model) fail("null model");
+        if (mapped) *mapped = 0;
+        if (in_memory) *in_memory = 0;
+        if (again) *again = 0;
+        if (model->packed_path.empty()) return 0;
+#if PTE_WITH_XNNPACK
+        using Reason = executorch::backends::xnnpack::PackedCacheHeapReason;
+        for (const auto& cache : executorch::backends::xnnpack::get_packed_cache_report().per_cache) {
+            if (cache.path != model->packed_path) continue;
+            auto of = [&](Reason reason) { return cache.stats.heap_bytes_by_reason[static_cast<size_t>(reason)]; };
+            if (mapped) *mapped = cache.stats.mapped_bytes;
+            if (in_memory) *in_memory = of(Reason::NoFileBacking) + of(Reason::GrowFailed) + of(Reason::MmapFailed);
+            if (again) *again = of(Reason::RepackAfterLoad);
+            return cache.stats.last_errno;
+        }
+#endif
+        return 0;
     });
 }
 
@@ -306,6 +483,13 @@ PteOutputs* pte_model_run(PteModel* model, const char* method, size_t n_inputs, 
         }
 
         std::lock_guard<std::mutex> lock(model->mutex);
+        ThreadsInUse pool(model->threads);
+        try {
+            model->load(method);
+        } catch (const Failure& failure) {
+            fail(std::string("running ") + method + ": " + failure.message +
+                 (model->has_data_files ? "" : " (no .ptd was loaded; if this program keeps its weights in one, pass it)"));
+        }
         auto executed = model->module->execute(method, inputs);
         if (!executed.ok() && !model->has_data_files) {
             check(executed.error(), std::string("running ") + method +

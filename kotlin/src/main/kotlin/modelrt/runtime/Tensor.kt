@@ -43,6 +43,14 @@ public class Tensor private constructor(
     internal val shapeRef: LongArray get() = dims
 
     public fun toFloatArray(): FloatArray = read(DType.FLOAT32) { segment.toArray(ValueLayout.JAVA_FLOAT) }
+
+    /** The last [count] elements alone, such as the last row of a language model's scores, which is one of thousands */
+    public fun lastFloats(count: Int): FloatArray = read(DType.FLOAT32) {
+        val bytes = count.toLong() * Float.SIZE_BYTES
+        require(count >= 0 && bytes <= segment.byteSize()) { "the last $count of ${segment.byteSize() / Float.SIZE_BYTES} elements" }
+        segment.asSlice(segment.byteSize() - bytes, bytes).toArray(ValueLayout.JAVA_FLOAT)
+    }
+
     public fun toDoubleArray(): DoubleArray = read(DType.FLOAT64) { segment.toArray(ValueLayout.JAVA_DOUBLE) }
     public fun toLongArray(): LongArray = read(DType.INT64) { segment.toArray(ValueLayout.JAVA_LONG) }
     public fun toIntArray(): IntArray = read(DType.INT32) { segment.toArray(ValueLayout.JAVA_INT) }

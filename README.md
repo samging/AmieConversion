@@ -66,7 +66,7 @@ when (val route = plan.route(Target.PTE)) {
 ```sh
 ./setupEnvs.sh          # installs the converters side by side, each in its own venv (uv, Python 3.12) with pytest
 ./setupEnvs.sh --check  # only says whether they work: a small model, onnx -> pt2 -> pte
-runtime/build.sh        # fetches ExecuTorch v1.2.0 (only the submodules it needs) and builds the runtime
+runtime/build.sh        # fetches ExecuTorch v1.7.0 (only the submodules it needs) and builds the runtime
 ./testConverters.sh     # converter unit tests with coverage
 cd kotlin && ./gradlew test   # end-to-end tests: converters, runtime, CoreML (JDK 22+)
 ```
@@ -88,7 +88,10 @@ AOTI4onnx's environment has torch; it links that libtorch, from where it is, so 
 `pte_run`, a smoke test of the C API:
 `runtime/dist/macos-aarch64/pte_run model.pte model.ptd`. All three folders are ignored by git; rebuild them on
 each machine. The Gradle build bundles the library into the jar when `runtime/dist` exists.
-ExecuTorch's version (`ET_VERSION` in `runtime/build.sh`) must match `executorch` in `pt2Topte/requirements.txt`.
+ExecuTorch's version (`ET_VERSION` in `runtime/build.sh`) must not be older than `executorch` in `pt2Topte/requirements.txt`.
+On a Mac the build takes two things otherwise than ExecuTorch does by itself, both for speed: attention's matrices go to
+Apple's Accelerate, and the thread pool is a newer pthreadpool (`pthreadpool_commit`) whose workers spin longer before they
+sleep, which costs some CPU time while a model runs and none when it doesn't.
 
 ### Image inputs, checks and merging
 
@@ -108,13 +111,13 @@ There is no command line on the JVM side: the Kotlin module is a library for oth
 in the local Maven repository and depend on it:
 
 ```sh
-cd kotlin && ./gradlew publishToMavenLocal      # modelrt:modelrt:0.3.7, with libpte_runtime bundled
+cd kotlin && ./gradlew publishToMavenLocal      # modelrt:modelrt:0.3.8, with libpte_runtime bundled
 ```
 
 ```kotlin
 // build.gradle.kts of the calling project
 repositories { mavenLocal() }
-dependencies { implementation("modelrt:modelrt:0.3.7") }
+dependencies { implementation("modelrt:modelrt:0.3.8") }
 ```
 
 ```kotlin
@@ -170,7 +173,9 @@ The module is compiled in Kotlin's explicit API mode, so every public declaratio
   `requirements.txt` (tests excluded) of the converter and of `amieconv`. Digests are cached the same way. Entries are built in a temporary directory and renamed into place, so
   concurrent processes are safe.
 - **Threads.** One model can be used from several threads. Calls on one model run one at a time, because an
-  ExecuTorch method reuses its memory. Load one model per thread for parallel runs.
+  ExecuTorch method reuses its memory. Load one model per thread for parallel runs. A `.pte` runs on the CPU threads it is
+  loaded with, `runtime.load(pte, threads = 4)`, else on as many as the processor has fast cores, and on a Mac whose slow
+  cores ExecuTorch takes for fast ones on half as many again as the fast ones.
 - **Native access.** Run the JVM with `--enable-native-access=ALL-UNNAMED`. The jar's manifest and the Gradle test
   task already set it.
 - **Runtime library.** Found at `-Dmodelrt.runtime.lib` / `MODELRT_RUNTIME_LIB`, else the copy bundled in the jar,
