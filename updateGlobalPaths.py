@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent
 FILE = ROOT / "installerGlobal.json"
 
 # Each converter and the environment its install script makes
-CONVERTERS = {"AOTI4onnx": ".venv", "pt2Topte": ".venv", "pt2ToMlmodel": "venv", "llm2pte": ".venv"}
+CONVERTERS = {"AOTI4onnx": ".venv", "pt2Topte": ".venv", "pt2ToMlmodel": "venv", "llm2pte": ".venv", "llm2mlx": ".venv"}
 
 
 def written(path: Path, root: Path) -> str:

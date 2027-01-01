@@ -1,0 +1,13 @@
+# Hugging Face LLM (original weights) -> ExecuTorch .pte for MLX (amieconv/mlx.py), and what libpte_mlx_runtime runs on: it is
+# linked to this environment's ExecuTorch and MLX. Both versions are the library's own: runtime/mlx/build.sh builds against them,
+# and modelrt (MlxRuntime) loads it with no others. MLX's must be the one ExecuTorch's backends/mlx/third-party/mlx is at.
+executorch==1.7.0
+# One package for each macOS: pip and uv take the newest that runs here, and the one for macOS 26 has the kernels for the neural
+# accelerators of an M5, which ExecuTorch's own MLX is without
+mlx-metal==0.32.5
+torch==2.16.0
+# The cache and the attention ExecuTorch replaces are of this version
+transformers==5.11.0
+accelerate
+# Reads a .gguf, whose model takes the same way (amieconv/ggufs.py)
+gguf

@@ -21,5 +21,10 @@
         "path": "llm2pte",
         "virtual_env": "llm2pte/.venv",
         "install_script": "llm2pte/downloadNCONV_D.sh"
+    },
+    "llm2mlx": {
+        "path": "llm2mlx",
+        "virtual_env": "llm2mlx/.venv",
+        "install_script": "llm2mlx/downloadNCONV_E.sh"
     }
 }

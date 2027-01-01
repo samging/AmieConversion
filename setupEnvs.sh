@@ -7,6 +7,7 @@
 #   pt2Topte/.venv      ExportedProgram -> ExecuTorch .pte + .ptd   downloadNCONV_B.sh
 #   pt2ToMlmodel/venv   ExportedProgram -> CoreML .mlpackage        downloadNCONV_C.sh (venv/ is what seqPipeline.sh uses)
 #   llm2pte/.venv       Hugging Face LLM weights -> ExecuTorch .pte downloadNCONV_D.sh (optimum-executorch)
+#   llm2mlx/.venv       the same for a Mac's GPU, on MLX            downloadNCONV_E.sh (Apple silicon only)
 #
 # Each environment also gets pytest and pytest-cov, for ./testConverters.sh. What a converter's script prints is in
 # installLogs/<converter>.log; the end of it is shown when the script failed, and the exit code is then 1.
@@ -14,7 +15,7 @@
 # initModelOptimized needs the first two (about 1.3 GB). Once they are installed, a small model is converted from ONNX to a .pte
 # as initModelOptimized does it (selfTest.py), so a converter that is incomplete is said here and not at the first model.
 #
-# Usage: setupEnvs.sh [AOTI4onnx] [pt2Topte] [pt2ToMlmodel] [llm2pte]   (no argument: all four)
+# Usage: setupEnvs.sh [AOTI4onnx] [pt2Topte] [pt2ToMlmodel] [llm2pte] [llm2mlx]   (no argument: all, llm2mlx on Apple silicon)
 #        setupEnvs.sh --check                                          makes nothing, runs the small conversion
 set -euo pipefail
 
@@ -102,10 +103,14 @@ installOne() {
 [[ "${1:-}" == "--check" ]] && { selfTest; exit; }
 
 targets=("$@")
-[[ ${#targets[@]} -eq 0 ]] && targets=(AOTI4onnx pt2Topte pt2ToMlmodel llm2pte)
+if [[ ${#targets[@]} -eq 0 ]]; then
+    targets=(AOTI4onnx pt2Topte pt2ToMlmodel llm2pte)
+    # Not uname -m, which says x86_64 under Rosetta
+    [[ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" == 1 ]] && targets+=(llm2mlx)
+fi
 for target in "${targets[@]}"; do
     case "$target" in
-        AOTI4onnx|pt2Topte|pt2ToMlmodel|llm2pte) ;;
+        AOTI4onnx|pt2Topte|pt2ToMlmodel|llm2pte|llm2mlx) ;;
         *) echo "unknown converter: $target" >&2; exit 2 ;;
     esac
 done
@@ -144,7 +149,7 @@ for target in "${targets[@]}"; do
 done
 
 # installerGlobal.json, by which modelrt and vektor find the converters, says what is there now
-for python in "$root"/{AOTI4onnx/.venv,pt2Topte/.venv,llm2pte/.venv,pt2ToMlmodel/venv}/bin/python; do
+for python in "$root"/{AOTI4onnx/.venv,pt2Topte/.venv,llm2pte/.venv,llm2mlx/.venv,pt2ToMlmodel/venv}/bin/python; do
     if [[ -x "$python" ]]; then "$python" -E -s "$root/updateGlobalPaths.py" --sync >&2; break; fi
 done
 

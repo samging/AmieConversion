@@ -56,6 +56,21 @@ PTE_API int32_t pte_model_threads(PteModel* model);
  * processor. Returns the errno ExecuTorch met with the file, 0 for none, or -1 on error. */
 PTE_API int32_t pte_model_packed(PteModel* model, int64_t* mapped, int64_t* in_memory, int64_t* again);
 
+/* Loads a .pte made for MLX (amieconv/mlx.py), which runs on the GPU of a Mac with Apple silicon. Only libpte_mlx_runtime can:
+ * libpte_runtime, which every other system has, answers NULL. Its keys and values are kept beside the program, for `capacity`
+ * tokens at most, and grow with the text; 0 is what the program was made for. A run whose positions (its second input) start at
+ * an earlier one than it has read up to goes on from there, and one that starts at 0 is a new text. One run reads as many tokens
+ * as its method get_max_seq_len says, 512 or fewer. */
+PTE_API PteModel* pte_model_load_mlx(const char* pte_path, const char* const* ptd_paths, size_t n_ptd, int32_t capacity);
+
+/* The tokens a model of pte_model_load_mlx keeps at most, 0 for one that keeps none or runs on the CPU, or -1 on error. */
+PTE_API int32_t pte_model_capacity(PteModel* model);
+
+/* What MLX runs on, as "name=value" lines: chip ("Apple M5"), architecture ("applegpu_g17g"), neural_accelerators (1 when its
+ * matrices are multiplied there: an M5 or later, on macOS 26.2 or later), bfloat16 (1 when the GPU computes in it itself: an M3 or
+ * later), and the bytes in active_memory and cache_memory. Copied into buf as pte_last_error does; 0 without MLX or a GPU for it. */
+PTE_API size_t pte_mlx_device(char* buf, size_t cap);
+
 PTE_API void pte_model_free(PteModel* model);
 
 /* Number of methods in the program, and the name of method `index`. The name pointer stays valid until

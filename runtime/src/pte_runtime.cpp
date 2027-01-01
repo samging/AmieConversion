@@ -3,6 +3,9 @@
 // A model is an executorch::extension::Module over a memory-mapped .pte, with its .ptd weight files.
 // Each run wraps the caller's buffers as tensors without copying, executes the method, and copies the
 // outputs out: ExecuTorch returns outputs in the method's planned memory, which the next run overwrites.
+//
+// Built twice: libpte_runtime, with ExecuTorch and its CPU kernels inside; and with PTE_WITH_MLX libpte_mlx_runtime (mlx/), for
+// the GPU of a Mac with Apple silicon, linked to the libraries of ExecuTorch's and MLX's own packages.
 
 #include "pte_runtime.h"
 
@@ -26,7 +29,15 @@
 #endif
 #include <executorch/extension/module/module.h>
 #include <executorch/extension/tensor/tensor.h>
+#if PTE_WITH_MLX
+#include <executorch/extension/llm/cache/cache.h>
+#include <executorch/extension/llm/cache/cache_registry.h>
+#include <mlx/backend/metal/metal.h>
+#include <mlx/device.h>
+#include <mlx/memory.h>
+#else
 #include <executorch/extension/threadpool/threadpool.h>
+#endif
 #include <executorch/runtime/backend/backend_options_map.h>
 #include <executorch/runtime/backend/options.h>
 #include <executorch/runtime/core/error.h>
@@ -194,6 +205,20 @@ private:
     std::unique_ptr<executorch::runtime::HierarchicalAllocator> allocator_;
 };
 
+#if PTE_WITH_MLX
+// The GPU does the work: nothing of a program for MLX waits for a CPU thread
+uint32_t default_threads() { return 1; }
+class ThreadsInUse {
+public:
+    explicit ThreadsInUse(uint32_t) {}
+};
+
+namespace cache = executorch::extension::llm::cache;
+constexpr char kMlx[] = "MLXBackend";
+
+// What MLX keeps of freed buffers to use again. Its own limit is most of the Mac's memory, which a long prompt would fill
+constexpr size_t kMlxKeeps = size_t{256} << 20;
+#else
 executorch::extension::threadpool::ThreadPool& thread_pool() {
     auto* pool = executorch::extension::threadpool::get_threadpool();
     if (!pool) fail("ExecuTorch has no thread pool here");
@@ -243,12 +268,13 @@ private:
     std::shared_lock<std::shared_mutex> shared_;
     std::unique_lock<std::shared_mutex> alone_;
 };
+#endif
 
 }  // namespace
 
 struct PteModel {
     // What the backends are told as their parts load, which is at a method's first use: kept as long as the module
-    executorch::runtime::BackendOptions<2> xnnpack_options;
+    executorch::runtime::BackendOptions<2> options;
     executorch::runtime::LoadBackendOptionsMap backend_options;
     std::unordered_map<std::string, std::unique_ptr<PlannedMemory>> planned;
     std::unique_ptr<Module> module;
@@ -257,6 +283,14 @@ struct PteModel {
     std::string packed_path;  // empty: its packed weights are in memory
     uint32_t threads = 1;
     std::mutex mutex;
+#if PTE_WITH_MLX
+    // The keys and values of what it read, beside the program; the registry is where MLX finds them as `forward` loads
+    std::shared_ptr<cache::Cache> kept;
+    std::unique_ptr<cache::InstallGuard> installed;
+    cache::SequenceControl* sequence = nullptr;
+    int64_t read = 0;
+    int64_t at_once = 0;
+#endif
 
     MethodMeta meta(const char* method) {
         if (!method) fail("null method name");
@@ -270,6 +304,60 @@ struct PteModel {
         check(module->load_method(method, memory->get()), "loading " + method);
         planned[method] = std::move(memory);
     }
+
+#if PTE_WITH_MLX
+    std::vector<int64_t> numbers(const std::string& method) {
+        auto values = take(module->execute(method), method);
+        if (values.size() != 1) fail(method + " answers " + std::to_string(values.size()) + " values");
+        if (values[0].isInt()) return {values[0].toInt()};
+        const auto& tensor = values[0].toTensor();
+        if (tensor.scalar_type() != ScalarType::Int) fail(method + " is not of int32");
+        const auto* at = tensor.const_data_ptr<int32_t>();
+        return std::vector<int64_t>(at, at + tensor.numel());
+    }
+
+    bool has(const char* method) const {
+        return std::find(method_names.begin(), method_names.end(), method) != method_names.end();
+    }
+
+    // The cache the program's layers ask for, in their sizes, with room for `capacity` tokens
+    void keep(int32_t capacity) {
+        if (!has("get_n_caches")) return;
+        const auto heads = numbers("get_kv_heads"), sizes = numbers("get_head_dims"), windows = numbers("get_windows");
+        if (heads.empty() || heads.size() != sizes.size() || heads.size() != windows.size()) fail("the program's cache sizes don't go together");
+        cache::CacheGeometry geometry;
+        for (size_t i = 0; i < heads.size(); ++i) {
+            cache::LayerGeometry layer;
+            layer.policy = windows[i] > 0 ? cache::LayerPolicy{cache::LayerPolicy::Kind::Ring, static_cast<int>(windows[i])} : cache::LayerPolicy{};
+            layer.n_kv_heads = static_cast<int>(heads[i]);
+            layer.head_dim = static_cast<int>(sizes[i]);
+            geometry.layers.push_back(layer);
+        }
+        cache::CacheConfig config{};
+        config.capacity = capacity > 0 ? capacity : static_cast<int>(numbers("get_max_context_len").at(0));
+        config.kv_dtype = static_cast<int>(numbers("get_kv_dtype").at(0));
+        at_once = numbers("get_max_seq_len").at(0);
+        config.max_write = static_cast<int>(at_once);
+        if (!cache::valid(geometry, config)) fail("the program's cache sizes can't be kept");
+        kept = take(cache::CacheFactory::global().build(kMlx, cache::kind::kSingle, geometry, config), "MLX's cache");
+        sequence = kept->as<cache::SequenceControl>();
+        if (!sequence) fail("MLX's cache can't go back to a new text");
+        installed = std::make_unique<cache::InstallGuard>(kept);
+        check(installed->set_option(options), "naming MLX's cache");
+        check(backend_options.set_options(kMlx, options.view()), "MLX's options");
+    }
+
+    // Before a run of `count` tokens from `position` on: what was read past it is forgotten
+    void go_to(int64_t position, int64_t count) {
+        if (position < 0 || position > read) fail("the run starts at position " + std::to_string(position) + ", and it has read up to " + std::to_string(read));
+        if (count > at_once) fail("it reads " + std::to_string(at_once) + " tokens at once, not " + std::to_string(count));
+        if (position + count > sequence->capacity()) fail("it keeps " + std::to_string(sequence->capacity()) + " tokens, not " + std::to_string(position + count));
+        if (position == read) return;
+        if (position == 0) sequence->clear();
+        else if (!sequence->rewind(static_cast<int>(position))) fail("it can't go back to position " + std::to_string(position) + ": what its sliding window let go of is needed there");
+        read = position;
+    }
+#endif
 };
 
 namespace {
@@ -345,9 +433,9 @@ PteModel* pte_model_load_with(const char* pte_path, const char* const* ptd_paths
             if (std::strlen(packed_path) >= executorch::runtime::kMaxOptionValueLength)
                 fail(std::string("the path of the packed weights is over ") + std::to_string(executorch::runtime::kMaxOptionValueLength - 1) + " characters: " + packed_path);
             model->packed_path = packed_path;
-            check(model->xnnpack_options.set_option("weight_cache_enabled", true), "asking for XNNPACK's weight cache");
-            check(model->xnnpack_options.set_option("packed_cache_path", packed_path), std::string("the path ") + packed_path);
-            check(model->backend_options.set_options("XnnpackBackend", model->xnnpack_options.view()), "XNNPACK's options");
+            check(model->options.set_option("weight_cache_enabled", true), "asking for XNNPACK's weight cache");
+            check(model->options.set_option("packed_cache_path", packed_path), std::string("the path ") + packed_path);
+            check(model->backend_options.set_options("XnnpackBackend", model->options.view()), "XNNPACK's options");
             check(model->module->load(model->backend_options), std::string("loading ") + pte_path);
         } else {
             check(model->module->load(), std::string("loading ") + pte_path);
@@ -363,6 +451,79 @@ PteModel* pte_model_load_with(const char* pte_path, const char* const* ptd_paths
             for (const auto& name : model->method_names) model->load(name);
         }
         return model.release();
+    });
+}
+
+PteModel* pte_model_load_mlx(const char* pte_path, const char* const* ptd_paths, size_t n_ptd, int32_t capacity) {
+    return guarded<PteModel*>(nullptr, [&]() -> PteModel* {
+#if PTE_WITH_MLX
+        if (!pte_path) fail("null .pte path");
+        if (capacity < 0) fail("a model keeps 1 token or more, not " + std::to_string(capacity));
+        if (!::mlx::core::metal::is_available()) fail("no GPU for MLX here: it runs on a Mac with Apple silicon");
+        executorch::runtime::runtime_init();
+        static const size_t limited = ::mlx::core::set_cache_limit(kMlxKeeps);
+        (void)limited;
+        std::vector<std::string> data_files;
+        for (size_t i = 0; i < n_ptd; ++i) {
+            if (!ptd_paths || !ptd_paths[i]) fail("null .ptd path at " + std::to_string(i));
+            data_files.emplace_back(ptd_paths[i]);
+        }
+        auto model = std::make_unique<PteModel>();
+        model->has_data_files = !data_files.empty();
+        model->module = std::make_unique<Module>(pte_path, std::move(data_files), Module::LoadMode::Mmap);
+        check(model->module->load(), std::string("loading ") + pte_path);
+        for (const auto& name : take(model->module->method_names(), "method_names")) model->method_names.push_back(name);
+        if (!model->has("forward") || !model->meta("forward").uses_backend(kMlx)) fail(std::string(pte_path) + " was not made for MLX");
+        model->keep(capacity);
+        auto memory = std::make_unique<PlannedMemory>(model->meta("forward"));
+        check(model->module->load_method("forward", memory->get(), nullptr, model->sequence ? &model->backend_options : nullptr), "loading forward on MLX");
+        model->planned["forward"] = std::move(memory);
+        return model.release();
+#else
+        (void)pte_path; (void)ptd_paths; (void)n_ptd; (void)capacity;
+        fail("this library has no MLX: libpte_mlx_runtime does, on a Mac with Apple silicon");
+#endif
+    });
+}
+
+int32_t pte_model_capacity(PteModel* model) {
+    return guarded<int32_t>(-1, [&]() -> int32_t {
+        if (!model) fail("null model");
+#if PTE_WITH_MLX
+        if (model->sequence) return model->sequence->capacity();
+#endif
+        return 0;
+    });
+}
+
+size_t pte_mlx_device(char* buf, size_t cap) {
+    return guarded<size_t>(0, [&]() -> size_t {
+        std::string said;
+#if PTE_WITH_MLX
+        if (!::mlx::core::metal::is_available()) return 0;
+        auto text = [](const char* name) {
+            const auto& info = ::mlx::core::device_info(::mlx::core::Device(::mlx::core::Device::gpu));
+            auto at = info.find(name);
+            const auto* value = at == info.end() ? nullptr : std::get_if<std::string>(&at->second);
+            return value ? *value : std::string("unknown");
+        };
+        // "applegpu_g17g": the generation, 13 for an M1, 15 for an M3, 17 for an M5
+        const std::string architecture = text("architecture");
+        int generation = 0;
+        for (char c : architecture.substr(std::min(architecture.size(), architecture.find("_g") + 2)))
+            if (c >= '0' && c <= '9') generation = generation * 10 + (c - '0'); else break;
+        said = "chip=" + text("device_name") + "\narchitecture=" + architecture +
+               "\nneural_accelerators=" + (::mlx::core::metal::is_nax_available() ? "1" : "0") +
+               "\nbfloat16=" + (generation >= 15 ? "1" : "0") +
+               "\nactive_memory=" + std::to_string(::mlx::core::get_active_memory()) +
+               "\ncache_memory=" + std::to_string(::mlx::core::get_cache_memory());
+#endif
+        if (buf && cap > 0) {
+            size_t n = std::min(cap - 1, said.size());
+            std::memcpy(buf, said.data(), n);
+            buf[n] = '\0';
+        }
+        return said.size();
     });
 }
 
@@ -490,7 +651,26 @@ PteOutputs* pte_model_run(PteModel* model, const char* method, size_t n_inputs, 
             fail(std::string("running ") + method + ": " + failure.message +
                  (model->has_data_files ? "" : " (no .ptd was loaded; if this program keeps its weights in one, pass it)"));
         }
+#if PTE_WITH_MLX
+        const bool reads = model->sequence && std::strcmp(method, "forward") == 0;
+        int64_t count = 0;
+        if (reads) {
+            // input_ids [1, n], cache_position [n]
+            if (n_inputs != 2 || dtypes[1] != static_cast<int32_t>(ScalarType::Long) || ndims[1] != 1 || shapes[1][0] < 1) fail("forward takes tokens and their positions, int64 [1, n] and [n]");
+            count = shapes[1][0];
+            model->go_to(static_cast<const int64_t*>(data[1])[0], count);
+        }
+#endif
         auto executed = model->module->execute(method, inputs);
+#if PTE_WITH_MLX
+        if (reads && executed.ok()) {
+            model->read += count;
+        } else if (reads) {
+            // Some layers may have kept the tokens and others not
+            model->sequence->clear();
+            model->read = 0;
+        }
+#endif
         if (!executed.ok() && !model->has_data_files) {
             check(executed.error(), std::string("running ") + method +
                                         " (no .ptd was loaded; if this program keeps its weights in one, pass it)");

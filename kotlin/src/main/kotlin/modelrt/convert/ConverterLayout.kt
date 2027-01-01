@@ -24,6 +24,7 @@ public class ConverterLayout(
     /** The venvs `installerGlobal.json` names, by converter; one that isn't there is looked for in the converter's directory */
     private val venvs: Map<String, Path> = emptyMap(),
     private val installerText: String? = null,
+    mlxConverter: Path? = null,
 ) {
     /** AmieConversion's own Python (`amieconv`), which uses the converters as libraries */
     public val library: Path = (root ?: onnxConverter.parent).resolve(LIBRARY)
@@ -37,6 +38,10 @@ public class ConverterLayout(
     public val llmConverter: Path = llmConverter ?: (root ?: onnxConverter.parent).resolve(LLM)
     public val llmEnv: PythonEnv by lazy { env(LLM, this.llmConverter, listOf(this.llmConverter)) }
 
+    /** llm2mlx: the same for the GPU of a Mac with Apple silicon, on MLX; its own venv, whose libraries [modelrt.runtime.MlxRuntime] runs on */
+    public val mlxConverter: Path = mlxConverter ?: (root ?: onnxConverter.parent).resolve(MLX)
+    public val mlxEnv: PythonEnv by lazy { env(MLX, this.mlxConverter, listOf(this.mlxConverter)) }
+
     private fun env(name: String, dir: Path, imports: List<Path>): PythonEnv {
         val venv = (listOfNotNull(venvs[name]) + listOf(".venv", "venv").map(dir::resolve)).firstOrNull { Files.isExecutable(it.resolve("bin/python")) }
             ?: dir.resolve(".venv")
@@ -48,7 +53,7 @@ public class ConverterLayout(
 
     /** Ends the environments' workers. */
     public fun stopWorkers() {
-        listOf(onnxEnv, pteEnv, coremlEnv, llmEnv).forEach { it.worker.close() }
+        listOf(onnxEnv, pteEnv, coremlEnv, llmEnv, mlxEnv).forEach { it.worker.close() }
     }
 
     public companion object {
@@ -57,6 +62,7 @@ public class ConverterLayout(
         public const val COREML: String = "pt2ToMlmodel"
         public const val LIBRARY: String = "amieconv"
         public const val LLM: String = "llm2pte"
+        public const val MLX: String = "llm2mlx"
 
         /** Where each converter and its venv are, in [root]: paths relative to it, or absolute ones */
         public const val INSTALLER: String = "installerGlobal.json"
@@ -75,8 +81,8 @@ public class ConverterLayout(
             }
             fun named(name: String, key: String): Path? = ((entries[name] as? Map<*, *>)?.get(key) as? String)?.let { r.resolve(it).normalize() }
             fun converter(name: String): Path = named(name, "path")?.takeIf { Files.isDirectory(it) } ?: r.resolve(name)
-            val venvs = listOf(ONNX, PTE, COREML, LLM).mapNotNull { name -> named(name, "virtual_env")?.let { name to it } }.toMap()
-            return ConverterLayout(converter(ONNX), converter(PTE), converter(COREML), r, converter(LLM), venvs, text)
+            val venvs = listOf(ONNX, PTE, COREML, LLM, MLX).mapNotNull { name -> named(name, "virtual_env")?.let { name to it } }.toMap()
+            return ConverterLayout(converter(ONNX), converter(PTE), converter(COREML), r, converter(LLM), venvs, text, converter(MLX))
         }
 
         private fun textOf(root: Path): String? = root.resolve(INSTALLER).takeIf { Files.isRegularFile(it) }?.let { Files.readString(it) }

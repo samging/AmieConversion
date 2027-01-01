@@ -130,3 +130,8 @@ if [[ -n "$torch_dir" ]]; then
     [[ "$os" == macos ]] && install_name_tool -id "@rpath/$aoti_lib" "$dist/$aoti_lib"
     echo "$dist/$aoti_lib"
 fi
+# The GPU of a Mac with Apple silicon, when its environment is there
+if [[ "$os-$arch" == macos-aarch64 ]]; then
+    if [[ -x "$root/llm2mlx/.venv/bin/python" ]]; then "$here/mlx/build.sh"
+    else echo "no environment at $root/llm2mlx/.venv: libpte_mlx_runtime is not built (run $root/setupEnvs.sh llm2mlx)" >&2; fi
+fi

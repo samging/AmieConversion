@@ -21,7 +21,8 @@ model.onnx ──AOTI4onnx──▶ program.pt2 ──pt2Topte────▶ mo
 | `pt2Topte/` | ExportedProgram → ExecuTorch `.pte`, weights in a `.ptd` (XNNPACK or portable kernels) | `pt2Topte/.venv` |
 | `pt2ToMlmodel/` | ExportedProgram → CoreML `.mlpackage` (also `seqPipeline.sh`) | `pt2ToMlmodel/venv` |
 | `llm2pte/` | A causal language model's Hugging Face weights → ExecuTorch `.pte` with its KV cache inside, int4 linear layers on XNNPACK, no custom operators (optimum-executorch). For models whose ONNX is an ONNX Runtime GenAI build of 4-bit weights (`MatMulNBits`), which has no ONNX route; a full-precision ONNX decoder has one, without its cache. A `.gguf` takes it too: unpacked to those weights, then `.pt2`, then `.pte` | `llm2pte/.venv` |
-| `runtime/` | `libpte_runtime`: ExecuTorch 1.2 built from source (XNNPACK, the optimized kernels, and the LLM and quantized kernels language models use), linked statically, behind `pte_runtime.h`; on macOS also CoreML, behind `coreml_runtime.h`. `libaoti_runtime`: AOTInductor packages on libtorch, behind `aoti_runtime.h` | native |
+| `llm2mlx/` | The same weights, or a `.gguf`, → a `.pte` for the GPU of a Mac with Apple silicon, on ExecuTorch's MLX backend (`amieconv/mlx.py`): 8-bit linear layers up to 1.5 billion parameters, 4-bit above, its KV cache kept by the runtime. Any operator MLX has not is refused: nothing falls back to the CPU unseen | `llm2mlx/.venv` |
+| `runtime/` | `libpte_runtime`: ExecuTorch 1.2 built from source (XNNPACK, the optimized kernels, and the LLM and quantized kernels language models use), linked statically, behind `pte_runtime.h`; on macOS also CoreML, behind `coreml_runtime.h`. `libaoti_runtime`: AOTInductor packages on libtorch, behind `aoti_runtime.h`. `libpte_mlx_runtime` (`runtime/mlx/`): a `.pte` on MLX, below | native |
 | `amieconv/` | AmieConversion's own Python: digests models, and calls the three converters **as libraries**, through one long-lived worker per environment (`worker.py`, JSON over stdin/stdout). The converters only convert; nothing here decides | each converter's env |
 | `kotlin/` | The `modelrt` library: digest, rules and plan, conversions, checks, tensors and models on the C API, a content-addressed cache | JVM 22+ |
 | `convert.sh` | Any supported from → to conversion, in one command, in the right environments | shell |
@@ -29,6 +30,33 @@ model.onnx ──AOTI4onnx──▶ program.pt2 ──pt2Topte────▶ mo
 
 The ExportedProgram is the format the converters share. Every converter is Python, in its own uv environment;
 torch is pinned to 2.11.0 in all three so a program written by one loads in the others.
+
+## MLX, on Apple silicon
+
+```
+./setupEnvs.sh llm2mlx     # makes llm2mlx/.venv: executorch 1.7.0, and MLX as Apple publishes it (mlx-metal 0.32.5)
+runtime/build.sh           # builds libpte_mlx_runtime too when that environment is there; needs the Command Line Tools, no Xcode
+```
+
+No environment variable has to be set. `libpte_mlx_runtime` is ExecuTorch's MLX delegate alone; at run time `MlxRuntime` links it to
+`libexecutorch.dylib`, `libmlx.dylib` and `mlx.metallib` of `llm2mlx/.venv`. Elsewhere than on a Mac with Apple silicon
+`MlxRuntime.unsupported()` says so and nothing is loaded; without the environment `MlxRuntime.unavailable(layout)` names the command above.
+
+MLX chooses its kernels by the chip. What differs between generations:
+
+| Chip | Numbers | Its GPU |
+|---|---|---|
+| M1, M2 | float16 (no bfloat16 in hardware; Gemma, which overflows float16, stays bfloat16) | the kernels for `applegpu_g13`, `g14` |
+| M3, M4 | bfloat16 | the kernels for `applegpu_g15`, `g16` |
+| M5 | bfloat16 | the neural accelerators in its GPU cores, from macOS 26.2: a prompt is read 2.4 times as fast |
+
+MLX comes from `mlx-metal` and not from the ExecuTorch wheel because that one's copy is built for an older macOS, without the M5's kernels.
+
+| To change, when needed | |
+|---|---|
+| `MODELRT_MLX_LIB`, `-Dmodelrt.mlx.lib` | another `libpte_mlx_runtime.dylib` |
+| `MLX_METAL_GPU_ARCH` | MLX's own: the kernels of another chip, `applegpu_g13g` for an M1, to test them |
+| `PTE_MLX_ENV`, `EXECUTORCH_SOURCE_DIR` | for `runtime/build.sh`: another environment, sources that are already there |
 
 ## Digest, plan, convert, check
 
